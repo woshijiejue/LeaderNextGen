@@ -64,6 +64,7 @@ public final class Scaffold extends Module {
     private final BoolValue selfRescue = new BoolValue("Self Rescue", true);
     private final BoolValue toggleOnTeleport = new BoolValue("Toggle On Teleport", false);
     private final BoolValue snap = new BoolValue("Snap", false, () -> this.mode.is("Normal"));
+    private final BoolValue semiSnap = new BoolValue("Semi Snap", false);
 
     private final ModeValue swapMode = new ModeValue("Swap Mode", "Normal", "Normal", "Silent", "None");
     private final BoolValue swapBack = new BoolValue("Swap Back", true,
@@ -385,6 +386,12 @@ public final class Scaffold extends Module {
         }
 
         Direction checkFace = this.raycast.is("Strict") ? face : null;
+
+        if (this.semiSnap.getValue()) {
+            float[] semi = semiSnapRotation(pos, checkFace);
+            if (semi != null) return semi;
+        }
+
         float[] yaws = sortByInputYaw(YAW_CANDIDATES.clone());
         float[] finalYaws = Arrays.copyOf(yaws, yaws.length + 1);
         finalYaws[yaws.length] = calculated[0];
@@ -413,8 +420,49 @@ public final class Scaffold extends Module {
         return calculated;
     }
 
+    private float[] semiSnapRotation(BlockPos pos, Direction checkFace) {
+        float back = Mth.wrapDegrees(this.inputYaw - 180.0F);
+        float[] diagonals = sortByBase(
+                new float[]{Mth.wrapDegrees(back + 45.0F), Mth.wrapDegrees(back - 45.0F)},
+                mc.player.getYRot());
+
+        for (float yaw : diagonals) {
+            float[] found = scanYaw(yaw, pos, checkFace);
+            if (found != null) return found;
+        }
+
+        for (float yaw : sortByBase(YAW_CANDIDATES.clone(), mc.player.getYRot())) {
+            float[] found = scanYaw(yaw, pos, checkFace);
+            if (found != null) return found;
+        }
+
+        return null;
+    }
+
+    private float[] scanYaw(float yaw, BlockPos pos, Direction checkFace) {
+        if (this.degrees45.getValue() && yaw % 90.0F == 0.0F) return null;
+
+        for (float pitch : PITCH_CANDIDATES) {
+            float[] candidate = {
+                    yaw + (float) randomOffset(0.3D),
+                    pitch + (float) randomOffset(0.3D)
+            };
+            if (overBlock(candidate, pos, checkFace)) return candidate;
+        }
+
+        for (int pitch = -90; pitch < 90; pitch++) {
+            float[] candidate = {yaw, pitch};
+            if (overBlock(candidate, pos, checkFace)) return candidate;
+        }
+
+        return null;
+    }
+
     private float[] sortByInputYaw(float[] yaws) {
-        float baseYaw = Mth.wrapDegrees(this.inputYaw - 180.0F);
+        return sortByBase(yaws, Mth.wrapDegrees(this.inputYaw - 180.0F));
+    }
+
+    private float[] sortByBase(float[] yaws, float baseYaw) {
 
         for (int i = 1; i < yaws.length; i++) {
             float key = yaws[i];
