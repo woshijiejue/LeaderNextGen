@@ -58,24 +58,33 @@ public class KillAura extends Module {
     private final NumberValue blockRange = new NumberValue("Block Range", 4.0F, 0.0F, 6.0F, 0.1F,
             () -> !this.autoBlock.is("Off"));
     /**
-     * 1.8 服务端的 itemInUse 会被挨打 / 攻击清掉，光举一次盾撑不了多久，必须周期性重新发 use。
-     * 0 = 不主动刷新（只在状态丢了以后重举），数值越小举得越勤、留给攻击的窗口越少。
+     * 每 N 拍吃掉一个窗口发一次裸 use 刷新格挡（0 = 只在不攻击的空窗里机会式刷新）。
+     * 每刷新一次就少一次攻击，20 APS 只出现在 0。
      */
-    private final NumberValue blockRefresh = new NumberValue("Block Refresh", 5, 0, 20, 1,
+    private final NumberValue blockRefresh = new NumberValue("Block Refresh", 0, 0, 20, 1,
+            () -> this.autoBlock.is("Hypixel"));
+    /** 挨打的下一拍做一次 release + use 硬刷新：服务端很可能刚把 itemInUse 清掉 */
+    private final BoolValue hurtRefresh = new BoolValue("Hurt Refresh", true,
             () -> this.autoBlock.is("Hypixel"));
     /**
-     * 严格模式：release / use / attack 各占一个 tick 窗口，这是 Grim 的 PacketOrderI / J 的硬要求。
+     * 1.8 服务端（客户端 ≥1.21.4 走 ViaVersion）会把剑判成可格挡物品，Grim 按 0.2 预测位移。
+     * 本地必须同步减速，否则每拍 0.8×速度的 offset，Simulation 与 NoSlow 一起爆。
+     * 纯现代服务端（剑不可用）必须关掉。
+     */
+    private final BoolValue blockSlow = new BoolValue("Block Slow", true,
+            () -> !this.autoBlock.is("Off"));
+    /** 跳过本地攻击冷却：剑 attackSpeed 1.6 会把速度锁在 1.6 APS，20 APS 必须绕开 */
+    private final BoolValue ignoreCooldown = new BoolValue("Ignore Cooldown", true);
+    /**
+     * 严格模式：release / use / attack 各占一个 tick 窗口（Grim 的 PacketOrderI / J 要求）。
      * 关掉之后 release 和 attack（或 use）会挤在同一拍连发，跟 Leader Lite 的 Without No Slow 一致，
      * 手感最好，但只有不跑 Grim 的服务器能这么干。
      */
     private final BoolValue strictOrder = new BoolValue("Strict Order", true,
             () -> !this.autoBlock.is("Off"));
-    /**
-     * 1.8 服务端把"举剑"当成真正使用物品，会按 0.2 倍速度预测位移，客户端也得同步减速，否则会被 Simulation 抓。
-     * 现代服务端（剑不可用）根本不会减速，这时候绝不能自己减速，默认关掉。
-     */
-    private final BoolValue blockSlow = new BoolValue("Block Slow", false,
-            () -> !this.autoBlock.is("Off"));
+
+    private static final long ATTACK_EPSILON = 15L;
+    private static final int IDLE_REFRESH_GAP = 8;
 
     private LivingEntity target;
     private float[] aimRotation;
@@ -89,14 +98,23 @@ public class KillAura extends Module {
 
     /** 服务端是否还认为我们在"使用物品"（1.8 手里举着剑格挡），只由我们自己发出去的 use / release 维护 */
     private boolean serverUsing;
-    /** Hypixel：刷新流程走完 release 之后，下一拍补 use */
+    /** 硬刷新流程：已 release，下一拍补 use */
     private boolean pendingReuse;
-    /** Hypixel：距离下一次刷新还有几拍 */
+    /** 本拍要执行一次硬刷新（挨打触发） */
+    private boolean hardRefresh;
+    /** 距离下一次计划内软刷新还有几拍 */
     private int refreshTicks;
+    /** 空窗机会式刷新的间隔计数 */
+    private int idleRefreshTicks;
     /** Post 模式：这一拍已经把盾放下去了，下一个窗口用来攻击 */
     private boolean postArmed;
     /** 同拍模式（Strict Order 关闭）下，一次组合动作共用同一个窗口 */
     private boolean bypassWindow;
+
+    private int lastHurtTime;
+    private int apsCount;
+    private int aps;
+    private long apsWindowStart;
 
     public KillAura() {
         super("KillAura", Category.Combat);
@@ -115,8 +133,14 @@ public class KillAura extends Module {
         this.lastTarget = null;
         this.serverUsing = false;
         this.pendingReuse = false;
+        this.hardRefresh = false;
         this.refreshTicks = 0;
+        this.idleRefreshTicks = IDLE_REFRESH_GAP;
         this.postArmed = false;
+        this.lastHurtTime = 0;
+        this.apsCount = 0;
+        this.aps = 0;
+        this.apsWindowStart = System.currentTimeMillis();
     }
 
     @Override
@@ -128,6 +152,8 @@ public class KillAura extends Module {
         this.sprintArmed = false;
         this.sprintTries = 0;
         this.postArmed = false;
+        this.pendingReuse = false;
+        this.hardRefresh = false;
         release();
     }
 
@@ -146,7 +172,9 @@ public class KillAura extends Module {
         this.sprintArmed = this.sprintPaused;
         this.sprintPaused = false;
 
+        tickAps();
         updateSuffix();
+        detectHurt();
 
         this.target = selectTarget();
 
@@ -190,6 +218,7 @@ public class KillAura extends Module {
         if (!wantsBlock()) {
             this.postArmed = false;
             this.pendingReuse = false;
+            this.hardRefresh = false;
             stopBlocking();
             return;
         }
@@ -202,17 +231,36 @@ public class KillAura extends Module {
     }
 
     /**
-     * Hypixel：格挡常驻，攻击不占格挡（1.8 允许边举盾边打）。
+     * Hypixel：格挡常驻（服务端一直处于 using），每拍打一次，攻击与补盾永不共享窗口。
      * <p>
-     * 关键点是"刷新"：1.8 的 itemInUse 会在挨打 / 攻击之后被服务端清掉，setItemInUse 对同一把剑又是空操作，
-     * 所以必须周期性 release + use 才能把盾重新举起来——只发一次 use 的话，掉一次状态就再也不防砍了。
-     * 刷新走两拍（release 一拍、use 一拍），其余每一拍都可以攻击，且永远一窗一包。
+     * 窗口预算（每 tick 一个窗口）：
+     * <ul>
+     *     <li>硬刷新（挨打触发）release + use = 2 拍</li>
+     *     <li>计划内软刷新（Block Refresh）每 N 拍吃掉 1 拍</li>
+     *     <li>机会式刷新：这一拍攻击没发出去（越界/冷却/窗口被占）就拿去补一个裸 use</li>
+     *     <li>其余每一拍都是 ATTACK</li>
+     * </ul>
+     * 裸 use 在 1.8 服务端是幂等的：itemInUse 还在时 setItemInUse 是空操作，被清了就重新举起来，
+     * 所以「不 release 也能刷新」，这是 20 APS 还能维持格挡的关键。
      */
     private void tickHypixelBlock() {
         if (this.pendingReuse) {
             if (startBlocking()) {
                 this.pendingReuse = false;
                 this.refreshTicks = refreshInterval();
+            }
+            return;
+        }
+
+        if (this.hardRefresh) {
+            if (!this.serverUsing) {
+                this.hardRefresh = false;
+                return;
+            }
+
+            if (stopBlocking()) {
+                this.hardRefresh = false;
+                this.pendingReuse = true;
             }
             return;
         }
@@ -226,21 +274,20 @@ public class KillAura extends Module {
 
         int interval = refreshInterval();
         if (interval > 0 && --this.refreshTicks <= 0) {
-            if (stopBlocking()) {
-                if (relaxed()) {
-                    this.bypassWindow = true;
-                    if (startBlocking()) {
-                        this.refreshTicks = interval;
-                    }
-                    this.bypassWindow = false;
-                } else {
-                    this.pendingReuse = true;
-                }
-            }
+            startBlocking();
+            this.refreshTicks = interval;
             return;
         }
 
-        tryAttack();
+        if (tryAttack()) {
+            this.idleRefreshTicks = IDLE_REFRESH_GAP;
+            return;
+        }
+
+        if (--this.idleRefreshTicks <= 0) {
+            startBlocking();
+            this.idleRefreshTicks = IDLE_REFRESH_GAP;
+        }
     }
 
     /**
@@ -289,14 +336,44 @@ public class KillAura extends Module {
         return this.blockRefresh.getValue().intValue();
     }
 
-    /** HUD 上直接能看到现在到底有没有举着盾，方便判断 autoblock 是不是真的生效 */
+    private void tickAps() {
+        long now = System.currentTimeMillis();
+        if (now - this.apsWindowStart >= 1000L) {
+            this.aps = this.apsCount;
+            this.apsCount = 0;
+            this.apsWindowStart = now;
+        }
+    }
+
+    /** hurtTime 在受伤那一拍被置成 10，靠它抓"刚被打"的瞬间 */
+    private void detectHurt() {
+        if (mc.player == null) return;
+
+        int hurtTime = mc.player.hurtTime;
+        if (this.hurtRefresh.getValue() && hurtTime == 10 && this.lastHurtTime != 10
+                && !this.pendingReuse && this.autoBlock.is("Hypixel")) {
+            this.hardRefresh = true;
+        }
+        this.lastHurtTime = hurtTime;
+    }
+
+    /** HUD 后缀：模式 · 是否举盾 · 实测 APS，三项都能直接反查 autoblock 是否真的在跑 */
     private void updateSuffix() {
-        if (this.autoBlock.is("Off")) {
-            setSuffix("");
-            return;
+        StringBuilder suffix = new StringBuilder();
+
+        if (!this.autoBlock.is("Off")) {
+            suffix.append(this.autoBlock.getValue());
+            if (this.serverUsing) {
+                suffix.append(" · Block");
+            }
         }
 
-        setSuffix(this.autoBlock.getValue() + (this.serverUsing ? " · Block" : ""));
+        if (this.aps > 0) {
+            if (suffix.length() > 0) suffix.append(" · ");
+            suffix.append(this.aps).append(" APS");
+        }
+
+        setSuffix(suffix.toString());
     }
 
     private boolean startBlocking() {
@@ -356,9 +433,10 @@ public class KillAura extends Module {
 
     private boolean attackReady() {
         if (mc.player == null || this.target == null) return false;
-        if (System.currentTimeMillis() < this.nextAttackAt) return false;
+        // 允许 15ms 的提前量：CPS 拉到 20 时正好每拍一下，不会因为 tick 抖动掉成 10 APS
+        if (System.currentTimeMillis() + ATTACK_EPSILON < this.nextAttackAt) return false;
         if (mc.player.isUsingItem()) return false;
-        if (mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
+        if (!this.ignoreCooldown.getValue() && mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
 
         return inRange(this.target);
     }
@@ -366,9 +444,10 @@ public class KillAura extends Module {
     private boolean tryAttack() {
         if (!attackReady()) return false;
 
-        if (this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return false;
+        if (!this.firstHit && this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return false;
 
-        if (!this.firstHit && pauseSprint()) return false;
+        // 20 APS 下暂停疾跑会把攻击推迟一拍，等于腰斩 APS，直接跳过
+        if (!isMaxSpeed() && !this.firstHit && pauseSprint()) return false;
 
         if (!reserve()) return false;
 
@@ -384,7 +463,16 @@ public class KillAura extends Module {
         this.sprintTries = 0;
         this.firstHit = false;
         this.nextAttackAt = System.currentTimeMillis() + clickInterval();
+        this.apsCount++;
         return true;
+    }
+
+    private boolean isMaxSpeed() {
+        return this.ignoreCooldown.getValue() && maxCps() >= 19.0F;
+    }
+
+    private float maxCps() {
+        return Math.max(1.0F, Math.max(this.cpsMin.getValue(), this.cpsMax.getValue()));
     }
 
     private boolean pauseSprint() {
@@ -488,6 +576,8 @@ public class KillAura extends Module {
         this.target = null;
         this.aimRotation = null;
         this.postArmed = false;
+        this.pendingReuse = false;
+        this.hardRefresh = false;
         release();
     }
 
