@@ -1,6 +1,7 @@
 package cn.leader.module.impl.combat;
 
 import cn.leader.event.base.annotation.EventTarget;
+import cn.leader.event.impl.MotionEvent;
 import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.manager.movement.MovementCorrection;
@@ -35,10 +36,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class KillAura extends Module {
 
-    private static final float BLOCK_SLOW = 0.2F;
     private static final long ATTACK_EPSILON = 15L;
-    /** 幂等重发 use 的间隔：服务端把 itemInUse 清了也能自己接回来 */
-    private static final int USE_REFRESH_TICKS = 10;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final BoolValue throughWalls = new BoolValue("Through Walls", false);
@@ -57,17 +55,9 @@ public class KillAura extends Module {
     private final ModeValue keepSprintMode = new ModeValue("Keep Sprint Mode", "Grim", "Off", "Legit", "Grim");
     private final BoolValue swing = new BoolValue("Swing", true);
 
-    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Vanilla");
+    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Hypixel", "Vanilla");
     private final NumberValue blockRange = new NumberValue("Block Range", 4.0F, 0.0F, 6.0F, 0.1F,
             () -> !this.autoBlock.is("Off"));
-    /**
-     * 1.8 服务端（客户端 ≥1.21.4 走 ViaVersion）会把剑判成可格挡物品，Grim 按 0.2 预测位移，
-     * 本地必须同步减速。纯现代服务端（剑不可用）必须关掉，否则每拍 0.8×速度的 offset。
-     */
-    private final BoolValue blockSlow = new BoolValue("Block Slow", true,
-            () -> !this.autoBlock.is("Off"));
-    /** 跳过本地攻击冷却：剑 attackSpeed 1.6 会把速度锁在 1.6 APS */
-    private final BoolValue ignoreCooldown = new BoolValue("Ignore Cooldown", true);
 
     private LivingEntity target;
     private float[] aimRotation;
@@ -79,10 +69,8 @@ public class KillAura extends Module {
     private boolean firstHit;
     private LivingEntity lastTarget;
 
-    /** 服务端是否还认为我们在使用物品（1.8 举剑格挡） */
-    private boolean serverUsing;
-    /** 距离上次发 use 过了几拍 */
-    private int useTicks;
+    /** autoblock 当前是否在举盾 */
+    private boolean blocking;
 
     private int apsCount;
     private int aps;
@@ -103,8 +91,7 @@ public class KillAura extends Module {
         this.sprintTries = 0;
         this.firstHit = true;
         this.lastTarget = null;
-        this.serverUsing = false;
-        this.useTicks = 0;
+        this.blocking = false;
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -112,7 +99,7 @@ public class KillAura extends Module {
 
     @Override
     public void onDisable() {
-        forceRelease();
+        stopAutoBlock();
         this.target = null;
         this.aimRotation = null;
         this.sprintPaused = false;
@@ -149,84 +136,67 @@ public class KillAura extends Module {
         if (this.target == null) {
             this.aimRotation = null;
             clearRequest();
-            stopBlocking();
+            stopAutoBlock();
             return;
         }
 
         this.aimRotation = RotationUtil.getRotations(AimUtil.aimPoint(this.target));
         instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction());
 
-        tickAutoBlock();
-    }
-
-    /**
-     * Vanilla：只有两条规则 —— 该举盾就发 use（没在举盾，或隔 10 拍幂等重发一次），
-     * 不该举盾就 release，其余每一拍正常攻击。
-     * <p>
-     * 不拆窗口、不 blink、不做"攻击前先放盾"，就是 LiquidBounce 的 Basic autoBlock。
-     */
-    private void tickAutoBlock() {
-        if (!this.autoBlock.is("Vanilla") || !wantsBlock()) {
-            stopBlocking();
-            return;
-        }
-
-        if (!this.serverUsing || ++this.useTicks >= USE_REFRESH_TICKS) {
-            if (startBlocking()) {
-                tryAttack();
-            }
-            return;
-        }
-
         tryAttack();
     }
 
-    private boolean startBlocking() {
-        if (mc.player == null || mc.gameMode == null) return false;
-        if (!ActionWindow.tryUse()) return false;
+    /**
+     * 直接 skid Fuliki(Arcane NG) 的 KillAura autoblock：每拍在移动包里重新发一次 use，
+     * 只要目标在 AutoBlock Range 内就一直举着盾，脱离就 release。
+     * <p>
+     * Hypixel：只发裸 use（Fuliki 原版这里是纯本地状态、发包交给它的 NoSlow，我们没那条链路，所以在这里补上）
+     * Vanilla：走 doItemUseWithoutBlock，和 Fuliki 完全一致
+     */
+    @EventTarget
+    public void onMotion(MotionEvent event) {
+        if (!event.isPost()) return;
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
-        EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
-        this.serverUsing = true;
-        this.useTicks = 0;
-        return true;
-    }
-
-    private void stopBlocking() {
-        if (!this.serverUsing) return;
-
-        if (mc.getConnection() == null) {
-            this.serverUsing = false;
+        if (!shouldAutoBlock()) {
+            stopAutoBlock();
             return;
         }
 
-        if (!ActionWindow.tryUse()) return;
-
-        this.serverUsing = false;
-        this.useTicks = 0;
-        PacketUtil.sendPacket(new ServerboundPlayerActionPacket(
-                ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
+        switch (this.autoBlock.getValue()) {
+            case "Hypixel" -> {
+                if (!mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
+                    stopAutoBlock();
+                    return;
+                }
+                EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
+                this.blocking = true;
+            }
+            case "Vanilla" -> {
+                EntityUtil.doItemUseWithoutBlock();
+                this.blocking = true;
+            }
+            default -> stopAutoBlock();
+        }
     }
 
-    /** 关闭模块 / 死亡时用，状态一定要收干净 */
-    private void forceRelease() {
-        if (!this.serverUsing) return;
+    private boolean shouldAutoBlock() {
+        return !this.autoBlock.is("Off")
+                && this.target != null
+                && this.target.isAlive()
+                && mc.player.distanceTo(this.target) <= this.blockRange.getValue().doubleValue()
+                && !scaffoldBusy();
+    }
 
-        this.serverUsing = false;
-        this.useTicks = 0;
+    private void stopAutoBlock() {
+        if (!this.blocking) return;
+
+        this.blocking = false;
 
         if (mc.getConnection() == null) return;
 
         PacketUtil.sendPacket(new ServerboundPlayerActionPacket(
                 ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
-    }
-
-    private boolean wantsBlock() {
-        return !this.autoBlock.is("Off")
-                && this.target != null
-                && this.target.isAlive()
-                && mc.player.getMainHandItem().is(ItemTags.SWORDS)
-                && !scaffoldBusy()
-                && mc.player.distanceTo(this.target) <= this.blockRange.getValue().doubleValue();
     }
 
     private boolean scaffoldBusy() {
@@ -238,7 +208,7 @@ public class KillAura extends Module {
         if (mc.player == null || this.target == null) return false;
         if (System.currentTimeMillis() + ATTACK_EPSILON < this.nextAttackAt) return false;
         if (mc.player.isUsingItem()) return false;
-        if (!this.ignoreCooldown.getValue() && mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
+        if (mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
 
         return inRange(this.target);
     }
@@ -248,7 +218,7 @@ public class KillAura extends Module {
 
         if (!this.firstHit && this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return;
 
-        if (!isMaxSpeed() && !this.firstHit && pauseSprint()) return;
+        if (!this.firstHit && pauseSprint()) return;
 
         if (!ActionWindow.tryUse()) return;
 
@@ -265,14 +235,6 @@ public class KillAura extends Module {
         this.firstHit = false;
         this.nextAttackAt = System.currentTimeMillis() + clickInterval();
         this.apsCount++;
-    }
-
-    private boolean isMaxSpeed() {
-        return this.ignoreCooldown.getValue() && maxCps() >= 19.0F;
-    }
-
-    private float maxCps() {
-        return Math.max(1.0F, Math.max(this.cpsMin.getValue(), this.cpsMax.getValue()));
     }
 
     private boolean pauseSprint() {
@@ -294,12 +256,6 @@ public class KillAura extends Module {
     public void onMoveInput(MoveInputEvent event) {
         if (this.sprintPaused && this.keepSprintMode.is("Grim")) {
             event.setSprint(false);
-        }
-
-        // 移动输入已经归一化，乘 0.2 后 vanilla 再乘 0.98，与服务端 0.98×0.2 的预测同值
-        if (this.blockSlow.getValue() && this.serverUsing) {
-            event.setForward(event.getForward() * BLOCK_SLOW);
-            event.setStrafe(event.getStrafe() * BLOCK_SLOW);
         }
     }
 
@@ -384,7 +340,7 @@ public class KillAura extends Module {
 
         if (!this.autoBlock.is("Off")) {
             suffix.append(this.autoBlock.getValue());
-            if (this.serverUsing) {
+            if (this.blocking) {
                 suffix.append(" · Block");
             }
         }
@@ -398,7 +354,7 @@ public class KillAura extends Module {
     }
 
     private void reset() {
-        forceRelease();
+        stopAutoBlock();
         this.target = null;
         this.aimRotation = null;
         clearRequest();
