@@ -38,7 +38,6 @@ public class KillAura extends Module {
 
     private static final long ATTACK_EPSILON = 15L;
     private static final double PREDICT_RANGE = 3.0D;
-    private static final double PREDICT_ANGLE = 0.95D;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -193,6 +192,10 @@ public class KillAura extends Module {
 
     private boolean tickPredictBlock() {
         if (this.predictHold > 0) {
+            if (this.predictHold == 1 && ActionWindow.attackedThisWindow()) {
+                return true;
+            }
+
             if (--this.predictHold == 0) {
                 stopAutoBlock();
                 this.releaseGuard = 1;
@@ -210,6 +213,8 @@ public class KillAura extends Module {
     }
 
     private void startPredictBlock() {
+        if (ActionWindow.attackedThisWindow()) return;
+
         RotationManager rotationManager = instance.getRotationManager();
         float yaw = rotationManager.isActive()
                 ? RotationManager.toSentYaw(RotationManager.currentRotations[0])
@@ -247,10 +252,9 @@ public class KillAura extends Module {
 
     private boolean isLookingAtMe(Player player) {
         Vec3 eye = player.getEyePosition();
-        Vec3 look = player.getViewVector(1.0F);
-        Vec3 toMe = mc.player.getBoundingBox().getCenter().subtract(eye).normalize();
+        Vec3 end = eye.add(player.getViewVector(1.0F).scale(PREDICT_RANGE + 0.5D));
 
-        return look.normalize().dot(toMe) > PREDICT_ANGLE;
+        return mc.player.getBoundingBox().inflate(0.05D).clip(eye, end).isPresent();
     }
 
     private boolean shouldAutoBlock() {
