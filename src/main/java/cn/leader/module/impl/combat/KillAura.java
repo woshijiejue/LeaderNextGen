@@ -38,7 +38,7 @@ public class KillAura extends Module {
 
     private static final long ATTACK_EPSILON = 15L;
     private static final double PREDICT_RANGE = 3.0D;
-    private static final double PREDICT_ANGLE = 0.9D;
+    private static final double PREDICT_ANGLE = 0.75D;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -261,7 +261,7 @@ public class KillAura extends Module {
         Vec3 look = player.getViewVector(1.0F).normalize();
 
         Vec3 end = eye.add(look.scale(PREDICT_RANGE + 0.5D));
-        if (mc.player.getBoundingBox().inflate(0.1D).clip(eye, end).isPresent()) return true;
+        if (mc.player.getBoundingBox().inflate(0.3D).clip(eye, end).isPresent()) return true;
 
         Vec3 toMe = mc.player.getBoundingBox().getCenter().subtract(eye).normalize();
         return look.dot(toMe) > PREDICT_ANGLE;
