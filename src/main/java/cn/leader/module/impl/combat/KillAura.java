@@ -37,7 +37,6 @@ import java.util.concurrent.ThreadLocalRandom;
 public class KillAura extends Module {
 
     private static final long ATTACK_EPSILON = 15L;
-    private static final float BLOCK_SLOW = 0.2F;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -229,7 +228,7 @@ public class KillAura extends Module {
     private boolean attackReady() {
         if (mc.player == null || this.target == null) return false;
         if (System.currentTimeMillis() + ATTACK_EPSILON < this.nextAttackAt) return false;
-        if (mc.player.isUsingItem()) return false;
+        if (mc.player.isUsingItem() && !this.blocking) return false;
         if (mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
 
         return inRange(this.target);
@@ -278,11 +277,6 @@ public class KillAura extends Module {
     public void onMoveInput(MoveInputEvent event) {
         if (this.sprintPaused && this.keepSprintMode.is("Grim")) {
             event.setSprint(false);
-        }
-
-        if (this.blocking) {
-            event.setForward(event.getForward() * BLOCK_SLOW);
-            event.setStrafe(event.getStrafe() * BLOCK_SLOW);
         }
     }
 
