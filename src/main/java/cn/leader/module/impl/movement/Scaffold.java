@@ -248,8 +248,16 @@ public final class Scaffold extends Module {
             if (this.rotation != null) {
                 requestRotation(this.rotation, this.rotationSpeed.getValue());
             }
+        } else if (this.semiSnap.getValue()) {
+            float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
+            requestRotation(new float[]{snap45(mc.player.getYRot()), pitch}, this.rotationSpeed.getValue());
         }
+
         place();
+    }
+
+    private static float snap45(float yaw) {
+        return Mth.wrapDegrees(Math.round(yaw / 45.0F) * 45.0F);
     }
 
     private void requestRotation(float[] target, float speed) {
@@ -279,7 +287,6 @@ public final class Scaffold extends Module {
             if (!overBlock(current, this.blockPos, face)) return;
         }
 
-        // 一个 tick 窗口只允许一个冲突动作，被占用就放弃这一拍，避免和 KillAura / NoSlow 撞 PacketOrder
         if (!ActionWindow.tryUse()) return;
 
         InteractionHand hand = swap();
@@ -381,16 +388,15 @@ public final class Scaffold extends Module {
         }
 
         float[] calculated = PlaceInfo.rotationTo(mc.player.getEyePosition(), getVec3(pos, face));
+        if (this.semiSnap.getValue()) {
+            calculated = new float[]{snap45(calculated[0]), calculated[1]};
+        }
+
         if (this.raycast.is("Off")) {
             return calculated;
         }
 
         Direction checkFace = this.raycast.is("Strict") ? face : null;
-
-        if (this.semiSnap.getValue()) {
-            float[] semi = semiSnapRotation(pos, checkFace);
-            if (semi != null) return semi;
-        }
 
         float[] yaws = sortByInputYaw(YAW_CANDIDATES.clone());
         float[] finalYaws = Arrays.copyOf(yaws, yaws.length + 1);
@@ -418,44 +424,6 @@ public final class Scaffold extends Module {
         }
 
         return calculated;
-    }
-
-    private float[] semiSnapRotation(BlockPos pos, Direction checkFace) {
-        float back = Mth.wrapDegrees(this.inputYaw - 180.0F);
-        float[] diagonals = sortByBase(
-                new float[]{Mth.wrapDegrees(back + 45.0F), Mth.wrapDegrees(back - 45.0F)},
-                mc.player.getYRot());
-
-        for (float yaw : diagonals) {
-            float[] found = scanYaw(yaw, pos, checkFace);
-            if (found != null) return found;
-        }
-
-        for (float yaw : sortByBase(YAW_CANDIDATES.clone(), mc.player.getYRot())) {
-            float[] found = scanYaw(yaw, pos, checkFace);
-            if (found != null) return found;
-        }
-
-        return null;
-    }
-
-    private float[] scanYaw(float yaw, BlockPos pos, Direction checkFace) {
-        if (this.degrees45.getValue() && yaw % 90.0F == 0.0F) return null;
-
-        for (float pitch : PITCH_CANDIDATES) {
-            float[] candidate = {
-                    yaw + (float) randomOffset(0.3D),
-                    pitch + (float) randomOffset(0.3D)
-            };
-            if (overBlock(candidate, pos, checkFace)) return candidate;
-        }
-
-        for (int pitch = -90; pitch < 90; pitch++) {
-            float[] candidate = {yaw, pitch};
-            if (overBlock(candidate, pos, checkFace)) return candidate;
-        }
-
-        return null;
     }
 
     private float[] sortByInputYaw(float[] yaws) {
