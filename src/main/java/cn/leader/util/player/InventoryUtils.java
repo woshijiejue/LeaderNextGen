@@ -23,6 +23,8 @@ import net.minecraft.world.item.BlockItem;
 
 public final class InventoryUtils {
 
+    private static final float SHARPNESS_PER_LEVEL = 1.25F;
+
     public static final int HELMET_SLOT_INVENTORY = 39, HELMET_SLOT_INTERACTION_MANAGER = 5;
     public static final int CHEST_PLATE_SLOT_INVENTORY = 38, CHEST_PLATE_SLOT_INTERACTION_MANAGER = 6;
     public static final int LEGGINGS_SLOT_INVENTORY = 37, LEGGINGS_SLOT_INTERACTION_MANAGER = 7;
@@ -277,13 +279,15 @@ public final class InventoryUtils {
             valence += (float) ((add * (1 + addBase)) * (1 + addTotal));
         }
 
-        int itemEnchantmentLevel = getEnchantLevel(stack, Enchantments.SHARPNESS);
-
-        if (itemEnchantmentLevel > 0) {
-            valence += 0.5f * itemEnchantmentLevel + 0.5f;
-        }
+        valence += sharpnessBonus(stack);
 
         return valence;
+    }
+
+    public static float sharpnessBonus(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return 0F;
+
+        return getEnchantLevel(stack, Enchantments.SHARPNESS) * SHARPNESS_PER_LEVEL;
     }
 
     public static float getAttackDamage(ItemStack stack) {
@@ -308,10 +312,7 @@ public final class InventoryUtils {
             }
         }
 
-        int sharpnessLevel = getEnchantLevel(stack, Enchantments.SHARPNESS);
-        if (sharpnessLevel > 0) {
-            damage += 0.5f * sharpnessLevel + 0.5f;
-        }
+        damage += sharpnessBonus(stack);
 
         return damage;
     }
@@ -326,10 +327,7 @@ public final class InventoryUtils {
             damage = fallbackDamage(stack);
         }
 
-        int sharpness = getEnchantLevel(stack, Enchantments.SHARPNESS);
-        if (sharpness > 0) {
-            damage += 0.5F * sharpness + 0.5F;
-        }
+        damage += sharpnessBonus(stack);
 
         return damage;
     }
@@ -417,11 +415,7 @@ public final class InventoryUtils {
             return valence * 1000;
         }
 
-        int itemEnchantmentLevel = getEnchantLevel(stack, Enchantments.SHARPNESS);
-
-        if (itemEnchantmentLevel > 0) {
-            valence += 0.5f * itemEnchantmentLevel + 0.5f;
-        }
+        valence += sharpnessBonus(stack);
 
         return valence;
     }
