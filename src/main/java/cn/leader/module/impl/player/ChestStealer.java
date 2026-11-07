@@ -6,6 +6,7 @@ import cn.leader.module.Category;
 import cn.leader.module.Module;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.NumberValue;
+import cn.leader.util.Util;
 import cn.leader.util.misc.TimerUtil;
 import cn.leader.util.player.ClickSlotUtils;
 import cn.leader.util.player.InventoryUtils;
@@ -36,6 +37,7 @@ public final class ChestStealer extends Module {
     private final NumberValue closeDelay = new NumberValue("Close Delay", 100, 0, 1000, 1,
             () -> this.autoClose.getValue());
     private final BoolValue enderChest = new BoolValue("Ender Chest", false);
+    private final BoolValue debug = new BoolValue("Debug", false);
 
     private final TimerUtil timer = new TimerUtil();
     private final Random random = new Random();
@@ -101,7 +103,11 @@ public final class ChestStealer extends Module {
 
         for (int slotId : slots) {
             ItemStack stack = menu.getSlot(slotId).getItem();
-            if (!isItemUseful(stack) || !isBestItemInChest(menu, stack)) continue;
+
+            if (!isItemUseful(stack) || !isBestItemInChest(menu, stack)) {
+                logSkip(menu, stack);
+                continue;
+            }
             if (!this.timer.hasTimeElapsed(nextDelay)) continue;
 
             ClickSlotUtils.shiftClick(menu.containerId, slotId);
@@ -109,6 +115,18 @@ public final class ChestStealer extends Module {
 
             if (nextDelay > 0) break;
         }
+    }
+
+    private void logSkip(ChestMenu menu, ItemStack stack) {
+        if (!this.debug.getValue() || stack.isEmpty()) return;
+        if (!stack.is(ItemTags.SWORDS) && !stack.is(ItemTags.AXES)) return;
+
+        Util.log("[Chest] skip " + stack.getHoverName().getString()
+                + " score=" + InventoryUtils.getWeaponScore(stack)
+                + " best=" + InventoryUtils.getBestSwordWeaponScore()
+                + " useful=" + isItemUseful(stack)
+                + " bestInChest=" + isBestItemInChest(menu, stack)
+                + " sharp=" + InventoryUtils.sharpnessBonus(stack));
     }
 
     private int randomDelay() {
