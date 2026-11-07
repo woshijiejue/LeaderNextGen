@@ -40,6 +40,7 @@ public class KillAura extends Module {
     private static final float BLOCK_SLOW = 0.2F;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
+    private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
     private final BoolValue throughWalls = new BoolValue("Through Walls", false);
     private final NumberValue wallsRange = new NumberValue("Walls Range", 3.0F, 1.0F, 6.0F, 0.1F,
             this.throughWalls::getValue);
@@ -70,7 +71,6 @@ public class KillAura extends Module {
     private boolean firstHit;
     private LivingEntity lastTarget;
 
-    /** autoblock 当前是否在举盾 */
     private boolean blocking;
 
     private int apsCount;
@@ -127,33 +127,29 @@ public class KillAura extends Module {
         tickAps();
         updateSuffix();
 
-        this.target = selectTarget();
+        this.target = selectTarget(effectiveRange());
 
         if (this.target != this.lastTarget) {
             this.lastTarget = this.target;
             this.firstHit = true;
         }
 
-        if (this.target == null) {
+        LivingEntity aimTarget = this.target != null ? this.target : selectTarget(rotationRange());
+
+        if (aimTarget == null) {
             this.aimRotation = null;
+            this.target = null;
             clearRequest();
             stopAutoBlock();
             return;
         }
 
-        this.aimRotation = RotationUtil.getRotations(AimUtil.aimPoint(this.target));
+        this.aimRotation = RotationUtil.getRotations(AimUtil.aimPoint(aimTarget));
         instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction());
 
         tryAttack();
     }
 
-    /**
-     * 直接 skid Fuliki(Arcane NG) 的 KillAura autoblock：每拍在移动包里重新发一次 use，
-     * 只要目标在 AutoBlock Range 内就一直举着盾，脱离就 release。
-     * <p>
-     * Hypixel：只发裸 use（Fuliki 原版这里是纯本地状态、发包交给它的 NoSlow，我们没那条链路，所以在这里补上）
-     * Vanilla：走 doItemUseWithoutBlock，和 Fuliki 完全一致
-     */
     @EventTarget
     public void onMotion(MotionEvent event) {
         if (!event.isPost()) return;
@@ -181,10 +177,6 @@ public class KillAura extends Module {
         }
     }
 
-    /**
-     * 判据只看 Block Range，跟攻击 Range 无关：Block Range 比 Range 大时，
-     * 目标还没进攻击距离也应该先把盾举起来（Fuliki 的 sholdautoblock 同样是独立扫实体）。
-     */
     private boolean shouldAutoBlock() {
         if (this.autoBlock.is("Off")) return false;
         if (mc.player == null || mc.level == null) return false;
@@ -277,7 +269,6 @@ public class KillAura extends Module {
             event.setSprint(false);
         }
 
-        // 举盾期间移动输入乘 0.2：输入已归一化，乘完 vanilla 再乘 0.98，与服务端 0.98×0.2 的预测同值
         if (this.blocking) {
             event.setForward(event.getForward() * BLOCK_SLOW);
             event.setStrafe(event.getStrafe() * BLOCK_SLOW);
@@ -292,8 +283,7 @@ public class KillAura extends Module {
         return (long) (1000.0F / Math.max(1.0F, cps));
     }
 
-    private LivingEntity selectTarget() {
-        double reach = effectiveRange();
+    private LivingEntity selectTarget(double reach) {
         AABB area = mc.player.getBoundingBox().inflate(reach + 1.0D);
 
         List<LivingEntity> candidates = new ArrayList<>(mc.level.getEntitiesOfClass(LivingEntity.class, area,
@@ -325,6 +315,10 @@ public class KillAura extends Module {
         return this.throughWalls.getValue()
                 ? this.wallsRange.getValue().doubleValue()
                 : this.range.getValue().doubleValue();
+    }
+
+    private double rotationRange() {
+        return Math.max(effectiveRange(), this.rotationRange.getValue().doubleValue());
     }
 
     private boolean visible(LivingEntity entity) {
