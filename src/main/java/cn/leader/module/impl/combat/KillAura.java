@@ -72,6 +72,7 @@ public class KillAura extends Module {
     private LivingEntity lastTarget;
 
     private boolean blocking;
+    private boolean stopPending;
 
     private int apsCount;
     private int aps;
@@ -93,6 +94,7 @@ public class KillAura extends Module {
         this.firstHit = true;
         this.lastTarget = null;
         this.blocking = false;
+        this.stopPending = false;
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -127,6 +129,15 @@ public class KillAura extends Module {
         tickAps();
         updateSuffix();
 
+        if (this.stopPending) {
+            this.stopPending = false;
+
+            if (!shouldAutoBlock()) {
+                stopAutoBlock();
+                return;
+            }
+        }
+
         this.target = selectTarget(effectiveRange());
 
         if (this.target != this.lastTarget) {
@@ -156,14 +167,14 @@ public class KillAura extends Module {
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
         if (!shouldAutoBlock()) {
-            stopAutoBlock();
+            this.stopPending = true;
             return;
         }
 
         switch (this.autoBlock.getValue()) {
             case "Hypixel" -> {
                 if (!mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
-                    stopAutoBlock();
+                    this.stopPending = true;
                     return;
                 }
                 EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
@@ -173,7 +184,7 @@ public class KillAura extends Module {
                 EntityUtil.doItemUseWithoutBlock();
                 this.blocking = true;
             }
-            default -> stopAutoBlock();
+            default -> this.stopPending = true;
         }
     }
 
