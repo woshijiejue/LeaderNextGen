@@ -37,6 +37,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class KillAura extends Module {
 
     private static final long ATTACK_EPSILON = 15L;
+    private static final float BLOCK_SLOW = 0.2F;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final BoolValue throughWalls = new BoolValue("Through Walls", false);
@@ -180,12 +181,30 @@ public class KillAura extends Module {
         }
     }
 
+    /**
+     * 判据只看 Block Range，跟攻击 Range 无关：Block Range 比 Range 大时，
+     * 目标还没进攻击距离也应该先把盾举起来（Fuliki 的 sholdautoblock 同样是独立扫实体）。
+     */
     private boolean shouldAutoBlock() {
-        return !this.autoBlock.is("Off")
-                && this.target != null
-                && this.target.isAlive()
-                && mc.player.distanceTo(this.target) <= this.blockRange.getValue().doubleValue()
-                && !scaffoldBusy();
+        if (this.autoBlock.is("Off")) return false;
+        if (mc.player == null || mc.level == null) return false;
+        if (scaffoldBusy()) return false;
+
+        double maxDistance = this.blockRange.getValue().doubleValue();
+        AABB area = mc.player.getBoundingBox().inflate(maxDistance);
+
+        List<LivingEntity> entities = mc.level.getEntitiesOfClass(LivingEntity.class, area,
+                entity -> entity != mc.player
+                        && EntityUtil.isSelected(entity)
+                        && (!this.playersOnly.getValue() || entity instanceof Player));
+
+        for (LivingEntity entity : entities) {
+            if (mc.player.distanceTo(entity) <= maxDistance) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void stopAutoBlock() {
@@ -256,6 +275,12 @@ public class KillAura extends Module {
     public void onMoveInput(MoveInputEvent event) {
         if (this.sprintPaused && this.keepSprintMode.is("Grim")) {
             event.setSprint(false);
+        }
+
+        // 举盾期间移动输入乘 0.2：输入已归一化，乘完 vanilla 再乘 0.98，与服务端 0.98×0.2 的预测同值
+        if (this.blocking) {
+            event.setForward(event.getForward() * BLOCK_SLOW);
+            event.setStrafe(event.getStrafe() * BLOCK_SLOW);
         }
     }
 
