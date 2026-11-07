@@ -75,7 +75,10 @@ public class KillAura extends Module {
     private boolean blocking;
     private boolean stopPending;
     private boolean forcedUse;
+    private int releaseGuard;
     private int blockTicks;
+
+    private final java.util.Map<Integer, Integer> lastSwings = new java.util.HashMap<>();
 
     private int apsCount;
     private int aps;
@@ -100,6 +103,8 @@ public class KillAura extends Module {
         this.stopPending = false;
         this.blockTicks = 0;
         this.forcedUse = false;
+        this.releaseGuard = 0;
+        this.lastSwings.clear();
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -130,6 +135,8 @@ public class KillAura extends Module {
 
         this.sprintArmed = this.sprintPaused;
         this.sprintPaused = false;
+
+        if (this.releaseGuard > 0) this.releaseGuard--;
 
         tickAps();
         updateSuffix();
@@ -198,7 +205,10 @@ public class KillAura extends Module {
             return;
         }
 
-        this.stopPending = true;
+        if (this.forcedUse) {
+            holdUseKey(false);
+            this.releaseGuard = 2;
+        }
     }
 
     private void holdUseKey(boolean hold) {
@@ -221,16 +231,24 @@ public class KillAura extends Module {
     private boolean shouldPredictBlock() {
         if (scaffoldBusy()) return false;
 
+        boolean fresh = false;
+
         for (Player player : mc.level.players()) {
+            int id = player.getId();
+            int swing = player.swinging ? player.swingTime : -1;
+            Integer previous = this.lastSwings.put(id, swing);
+
             if (player == mc.player || !player.isAlive() || player.isSpectator()) continue;
             if (mc.player.distanceTo(player) > PREDICT_RANGE) continue;
-            if (!player.swinging || player.swingTime > 2) continue;
             if (!isLookingAtMe(player)) continue;
 
-            return true;
+            boolean started = previous != null && swing >= 0 && (previous < 0 || swing < previous);
+            if (!started) continue;
+
+            fresh = true;
         }
 
-        return false;
+        return fresh;
     }
 
     private boolean isLookingAtMe(Player player) {
@@ -265,7 +283,9 @@ public class KillAura extends Module {
 
     private void stopAutoBlock() {
         if (this.autoBlock.is("Predict") || this.forcedUse) {
+            boolean wasForcing = this.forcedUse;
             holdUseKey(false);
+            if (wasForcing) this.releaseGuard = 2;
             return;
         }
 
@@ -294,7 +314,7 @@ public class KillAura extends Module {
     }
 
     private void tryAttack() {
-        if (this.autoBlock.is("Predict") && this.blockTicks > 0) return;
+        if (this.autoBlock.is("Predict") && (this.blockTicks > 0 || this.blocking || this.releaseGuard > 0)) return;
 
         if (!attackReady()) return;
 
