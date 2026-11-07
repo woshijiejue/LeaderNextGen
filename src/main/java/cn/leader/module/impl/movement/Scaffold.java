@@ -262,9 +262,14 @@ public final class Scaffold extends Module {
 
     private void snapView() {
         if (!this.semiSnap.getValue() || mc.player == null) return;
+        if (this.forwardInput == 0.0F && this.strafeInput == 0.0F) return;
+
+        float yaw = snap45(mc.player.getYRot());
+        mc.player.setYRot(yaw);
+        mc.player.setYHeadRot(yaw);
 
         float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
-        requestRotation(new float[]{snap45(mc.player.getYRot()), pitch}, this.rotationSpeed.getValue());
+        requestRotation(new float[]{yaw, pitch}, this.rotationSpeed.getValue());
     }
 
     private static float snap45(float yaw) {
