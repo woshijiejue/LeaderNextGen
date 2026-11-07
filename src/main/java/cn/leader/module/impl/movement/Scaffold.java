@@ -243,17 +243,28 @@ public final class Scaffold extends Module {
     }
 
     private void handleNormal() {
+        if (!onAir() || this.blockPos == null || this.direction == null) {
+            snapView();
+            return;
+        }
+
         if (!this.snap.getValue() || !mc.player.onGround() || overEdge()) {
             this.rotation = getRotation(this.blockPos, this.direction);
             if (this.rotation != null) {
                 requestRotation(this.rotation, this.rotationSpeed.getValue());
             }
-        } else if (this.semiSnap.getValue()) {
-            float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
-            requestRotation(new float[]{snap45(mc.player.getYRot()), pitch}, this.rotationSpeed.getValue());
+        } else {
+            snapView();
         }
 
         place();
+    }
+
+    private void snapView() {
+        if (!this.semiSnap.getValue() || mc.player == null) return;
+
+        float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
+        requestRotation(new float[]{snap45(mc.player.getYRot()), pitch}, this.rotationSpeed.getValue());
     }
 
     private static float snap45(float yaw) {
