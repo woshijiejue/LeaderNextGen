@@ -221,7 +221,8 @@ public final class Scaffold extends Module {
     private void handleTelly() {
         if (mc.player.onGround() && (this.strafeInput != 0.0F || this.forwardInput != 0.0F)) {
             float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
-            requestRotation(new float[]{this.rawInputYaw, pitch}, this.rotationBackSpeed.getValue());
+            float yaw = this.semiSnap.getValue() ? snap45(this.rawInputYaw) : this.rawInputYaw;
+            requestRotation(new float[]{yaw, pitch}, this.rotationBackSpeed.getValue());
             return;
         }
 
@@ -265,9 +266,6 @@ public final class Scaffold extends Module {
         if (this.forwardInput == 0.0F && this.strafeInput == 0.0F) return;
 
         float yaw = snap45(mc.player.getYRot());
-        mc.player.setYRot(yaw);
-        mc.player.setYHeadRot(yaw);
-
         float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
         requestRotation(new float[]{yaw, pitch}, this.rotationSpeed.getValue());
     }
