@@ -31,7 +31,16 @@ public class EventManager {
 
     public void register(Object obj) {
         Class<?> clazz = obj.getClass();
-        Method[] methods = clazz.getDeclaredMethods();
+        Method[] methods;
+
+        // getDeclaredMethods 会解析所有方法签名，只要有一个依赖缺类就会抛 NoClassDefFoundError，
+        // 这里兜住，别让一个缺库把整个游戏带崩
+        try {
+            methods = clazz.getDeclaredMethods();
+        } catch (Throwable throwable) {
+            Client.logger.warn("Cannot register {}: {}", clazz.getName(), throwable.toString());
+            return;
+        }
 
         for (Method method : methods) {
             Annotation[] annotations = method.getDeclaredAnnotations();
@@ -50,7 +59,15 @@ public class EventManager {
 
     public void unregister(Object obj) {
         Class<?> clazz = obj.getClass();
-        Method[] methods = clazz.getDeclaredMethods();
+        Method[] methods;
+
+        try {
+            methods = clazz.getDeclaredMethods();
+        } catch (Throwable throwable) {
+            Client.logger.warn("Cannot unregister {}: {}", clazz.getName(), throwable.toString());
+            return;
+        }
+
         for (Method method : methods) {
             if (registeredMethodMap.containsKey(method)) {
                 registeredMethodMap.remove(method);
