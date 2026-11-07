@@ -4,6 +4,7 @@ import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.MotionEvent;
 import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.event.impl.UpdateEvent;
+import cn.leader.manager.RotationManager;
 import cn.leader.manager.movement.MovementCorrection;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
@@ -19,7 +20,6 @@ import cn.leader.util.player.RotationUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -74,9 +74,8 @@ public class KillAura extends Module {
 
     private boolean blocking;
     private boolean stopPending;
-    private boolean forcedUse;
+    private int predictHold;
     private int releaseGuard;
-    private int blockTicks;
 
     private final java.util.Map<Integer, Integer> lastSwings = new java.util.HashMap<>();
 
@@ -101,8 +100,7 @@ public class KillAura extends Module {
         this.lastTarget = null;
         this.blocking = false;
         this.stopPending = false;
-        this.blockTicks = 0;
-        this.forcedUse = false;
+        this.predictHold = 0;
         this.releaseGuard = 0;
         this.lastSwings.clear();
         this.apsCount = 0;
@@ -170,6 +168,8 @@ public class KillAura extends Module {
         this.aimRotation = RotationUtil.getRotations(AimUtil.aimPoint(aimTarget));
         instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction());
 
+        if (this.autoBlock.is("Predict") && tickPredictBlock()) return;
+
         tryAttack();
     }
 
@@ -178,54 +178,48 @@ public class KillAura extends Module {
         if (!event.isPost()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
-        switch (this.autoBlock.getValue()) {
-            case "Predict" -> tickPredictBlock();
-            case "Vanilla" -> {
-                if (!shouldAutoBlock()) {
-                    this.stopPending = true;
-                    return;
-                }
-                EntityUtil.doItemUseWithoutBlock();
-                this.blocking = true;
-            }
-            default -> this.stopPending = true;
-        }
-    }
+        if (this.autoBlock.is("Predict")) return;
 
-    private void tickPredictBlock() {
-        if (this.blockTicks > 0) {
-            this.blockTicks--;
-            holdUseKey(true);
-            return;
-        }
-
-        if (shouldPredictBlock()) {
-            this.blockTicks = 1;
-            holdUseKey(true);
-            return;
-        }
-
-        if (this.forcedUse) {
-            holdUseKey(false);
-            this.releaseGuard = 2;
-        }
-    }
-
-    private void holdUseKey(boolean hold) {
-        if (mc.options == null) return;
-
-        if (hold) {
-            mc.options.keyUse.setDown(true);
-            this.forcedUse = true;
+        if (this.autoBlock.is("Vanilla") && shouldAutoBlock()) {
+            EntityUtil.doItemUseWithoutBlock();
             this.blocking = true;
             return;
         }
 
-        if (!this.forcedUse) return;
+        if (this.blocking) {
+            this.stopPending = true;
+        }
+    }
 
-        this.forcedUse = false;
-        mc.options.keyUse.setDown(false);
-        this.blocking = false;
+    private boolean tickPredictBlock() {
+        if (this.predictHold > 0) {
+            if (--this.predictHold == 0) {
+                stopAutoBlock();
+                this.releaseGuard = 1;
+            }
+            return true;
+        }
+
+        if (!this.blocking && shouldPredictBlock()) {
+            startPredictBlock();
+            this.predictHold = 2;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void startPredictBlock() {
+        RotationManager rotationManager = instance.getRotationManager();
+        float yaw = rotationManager.isActive()
+                ? RotationManager.toSentYaw(RotationManager.currentRotations[0])
+                : RotationManager.toSentYaw(mc.player.getYRot());
+        float pitch = rotationManager.isActive()
+                ? RotationManager.currentRotations[1]
+                : mc.player.getXRot();
+
+        EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND, yaw, pitch);
+        this.blocking = true;
     }
 
     private boolean shouldPredictBlock() {
@@ -282,13 +276,6 @@ public class KillAura extends Module {
     }
 
     private void stopAutoBlock() {
-        if (this.autoBlock.is("Predict") || this.forcedUse) {
-            boolean wasForcing = this.forcedUse;
-            holdUseKey(false);
-            if (wasForcing) this.releaseGuard = 2;
-            return;
-        }
-
         if (!this.blocking) return;
 
         this.blocking = false;
@@ -314,7 +301,7 @@ public class KillAura extends Module {
     }
 
     private void tryAttack() {
-        if (this.autoBlock.is("Predict") && (this.blockTicks > 0 || this.blocking || this.releaseGuard > 0)) return;
+        if (this.autoBlock.is("Predict") && (this.predictHold > 0 || this.blocking || this.releaseGuard > 0)) return;
 
         if (!attackReady()) return;
 
