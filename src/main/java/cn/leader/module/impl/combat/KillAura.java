@@ -74,6 +74,7 @@ public class KillAura extends Module {
 
     private boolean blocking;
     private boolean stopPending;
+    private boolean forcedUse;
     private int blockTicks;
 
     private int apsCount;
@@ -98,6 +99,7 @@ public class KillAura extends Module {
         this.blocking = false;
         this.stopPending = false;
         this.blockTicks = 0;
+        this.forcedUse = false;
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -186,19 +188,34 @@ public class KillAura extends Module {
     private void tickPredictBlock() {
         if (this.blockTicks > 0) {
             this.blockTicks--;
-            EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
-            this.blocking = true;
+            holdUseKey(true);
             return;
         }
 
         if (shouldPredictBlock()) {
             this.blockTicks = 1;
-            EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
-            this.blocking = true;
+            holdUseKey(true);
             return;
         }
 
         this.stopPending = true;
+    }
+
+    private void holdUseKey(boolean hold) {
+        if (mc.options == null) return;
+
+        if (hold) {
+            mc.options.keyUse.setDown(true);
+            this.forcedUse = true;
+            this.blocking = true;
+            return;
+        }
+
+        if (!this.forcedUse) return;
+
+        this.forcedUse = false;
+        mc.options.keyUse.setDown(false);
+        this.blocking = false;
     }
 
     private boolean shouldPredictBlock() {
@@ -247,6 +264,11 @@ public class KillAura extends Module {
     }
 
     private void stopAutoBlock() {
+        if (this.autoBlock.is("Predict") || this.forcedUse) {
+            holdUseKey(false);
+            return;
+        }
+
         if (!this.blocking) return;
 
         this.blocking = false;
