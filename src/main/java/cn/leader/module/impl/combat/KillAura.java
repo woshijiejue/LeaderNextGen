@@ -37,6 +37,8 @@ import java.util.concurrent.ThreadLocalRandom;
 public class KillAura extends Module {
 
     private static final long ATTACK_EPSILON = 15L;
+    private static final double PREDICT_RANGE = 3.0D;
+    private static final double PREDICT_ANGLE = 0.95D;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -56,7 +58,7 @@ public class KillAura extends Module {
     private final ModeValue keepSprintMode = new ModeValue("Keep Sprint Mode", "Grim", "Off", "Legit", "Grim");
     private final BoolValue swing = new BoolValue("Swing", true);
 
-    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Hypixel", "Vanilla");
+    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Vanilla", "Predict");
     private final NumberValue blockRange = new NumberValue("Block Range", 4.0F, 0.0F, 6.0F, 0.1F,
             () -> !this.autoBlock.is("Off"));
 
@@ -72,6 +74,7 @@ public class KillAura extends Module {
 
     private boolean blocking;
     private boolean stopPending;
+    private int blockTicks;
 
     private int apsCount;
     private int aps;
@@ -94,6 +97,7 @@ public class KillAura extends Module {
         this.lastTarget = null;
         this.blocking = false;
         this.stopPending = false;
+        this.blockTicks = 0;
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -165,26 +169,59 @@ public class KillAura extends Module {
         if (!event.isPost()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
-        if (!shouldAutoBlock()) {
-            this.stopPending = true;
-            return;
-        }
-
         switch (this.autoBlock.getValue()) {
-            case "Hypixel" -> {
-                if (!mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
+            case "Predict" -> tickPredictBlock();
+            case "Vanilla" -> {
+                if (!shouldAutoBlock()) {
                     this.stopPending = true;
                     return;
                 }
-                EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
-                this.blocking = true;
-            }
-            case "Vanilla" -> {
                 EntityUtil.doItemUseWithoutBlock();
                 this.blocking = true;
             }
             default -> this.stopPending = true;
         }
+    }
+
+    private void tickPredictBlock() {
+        if (this.blockTicks > 0) {
+            this.blockTicks--;
+            EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
+            this.blocking = true;
+            return;
+        }
+
+        if (shouldPredictBlock()) {
+            this.blockTicks = 1;
+            EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND);
+            this.blocking = true;
+            return;
+        }
+
+        this.stopPending = true;
+    }
+
+    private boolean shouldPredictBlock() {
+        if (scaffoldBusy()) return false;
+
+        for (Player player : mc.level.players()) {
+            if (player == mc.player || !player.isAlive() || player.isSpectator()) continue;
+            if (mc.player.distanceTo(player) > PREDICT_RANGE) continue;
+            if (!player.swinging || player.swingTime > 2) continue;
+            if (!isLookingAtMe(player)) continue;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private boolean isLookingAtMe(Player player) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 look = player.getViewVector(1.0F);
+        Vec3 toMe = mc.player.getBoundingBox().getCenter().subtract(eye).normalize();
+
+        return look.normalize().dot(toMe) > PREDICT_ANGLE;
     }
 
     private boolean shouldAutoBlock() {
@@ -235,6 +272,8 @@ public class KillAura extends Module {
     }
 
     private void tryAttack() {
+        if (this.autoBlock.is("Predict") && this.blockTicks > 0) return;
+
         if (!attackReady()) return;
 
         if (!this.firstHit && this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return;
