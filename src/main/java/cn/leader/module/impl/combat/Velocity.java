@@ -15,6 +15,8 @@ import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
 import cn.leader.util.network.IncomingPacketGate;
+import cn.leader.util.player.EntityUtil;
+import cn.leader.util.network.PacketUtil;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundDisconnectPacket;
@@ -22,6 +24,7 @@ import net.minecraft.network.protocol.game.*;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
@@ -30,6 +33,8 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class Velocity extends Module implements IncomingPacketGate.Interceptor {
+
+    private static final double PUSH_MIN_DISTANCE = 11.0D;
 
     private final ModeValue mode = new ModeValue("Mode", "Modify", "Modify", "Jump Reset", "Hypixel", "Delay");
 
@@ -58,6 +63,11 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     private final NumberValue attackCounts = new NumberValue("Attack Counts", 1, 1, 5, 1,
             () -> this.mode.is("Hypixel") && extraAttack.getValue());
 
+    private final BoolValue airPush = new BoolValue("Air Push", false,
+            () -> this.mode.is("Hypixel"));
+    private final NumberValue airPushFactor = new NumberValue("Air Push Factor", 60, 0, 100, 5,
+            () -> this.mode.is("Hypixel") && this.airPush.getValue());
+
     private final NumberValue delayModeTicks = new NumberValue("Delay Ticks", 3, 1, 5, 1,
             () -> this.mode.is("Delay"));
     private final BoolValue delayModeJump = new BoolValue("Jump Reset", false,
@@ -81,6 +91,10 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     private boolean jumpPending;
     private boolean replaying;
 
+    private int airPushTicks;
+    private int pushPending;
+    private boolean pushAttacked;
+
     public Velocity() {
         super("Velocity", Category.Combat);
         setDescription("Reduces knockback");
@@ -94,6 +108,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         this.pause = 0;
         this.jumpPending = false;
         this.replaying = false;
+        resetPushState();
         IncomingPacketGate.add(this);
     }
 
@@ -105,6 +120,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         this.pendingTicks = 0;
         this.jumpPending = false;
         this.replaying = false;
+        resetPushState();
     }
 
     @EventTarget
@@ -236,6 +252,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         if (this.pause > 0) this.pause--;
 
         releaseHold();
+        tickAirPush();
 
         if (this.mode.is("Hypixel")) {
             processExtraAttack();
@@ -341,6 +358,8 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         this.replaying = true;
         try {
             for (Packet<ClientGamePacketListener> packet : packets) {
+                markKnockbackApplied(packet);
+
                 try {
                     packet.handle(connection);
                 } catch (Exception exception) {
@@ -353,9 +372,79 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         }
     }
 
+    public boolean isHandlingKnockback() {
+        return this.holding || this.pushPending > 0 || this.airPushTicks > 0;
+    }
+
+    private void markKnockbackApplied(Packet<?> packet) {
+        if (mc.player == null) return;
+        if (!(packet instanceof ClientboundSetEntityMotionPacket motion)) return;
+        if (motion.id() != mc.player.getId()) return;
+
+        this.pushPending = 1;
+        this.pushAttacked = false;
+        this.airPushTicks = computePushTicks(motion.movement());
+    }
+
+    private void tickAirPush() {
+        if (this.airPushTicks > 0) this.airPushTicks--;
+
+        if (this.pushPending <= 0) return;
+
+        this.pushPending = 0;
+
+        if (!this.airPush.getValue() || !this.mode.is("Hypixel")) return;
+        if (mc.player == null || mc.level == null || this.pushAttacked) return;
+        if (!mc.player.isSprinting()) return;
+        if (isScaffoldEnabled() || killAuraTarget() != null) return;
+
+        Player far = farPlayer();
+        if (far == null) return;
+
+        this.pushAttacked = true;
+
+        PacketUtil.sendPacket(new ServerboundAttackPacket(far.getId()));
+        mc.player.swing(InteractionHand.MAIN_HAND);
+
+        Vec3 velocity = mc.player.getDeltaMovement();
+        double factor = this.airPushFactor.getValue().doubleValue() / 100.0D;
+        mc.player.setDeltaMovement(velocity.x * factor, velocity.y, velocity.z * factor);
+    }
+
+    private Player farPlayer() {
+        Player result = null;
+        double closest = Double.MAX_VALUE;
+
+        for (Player player : mc.level.players()) {
+            if (player == mc.player || !EntityUtil.isSelected(player)) continue;
+
+            double distance = mc.player.distanceTo(player);
+            if (distance < PUSH_MIN_DISTANCE || distance >= closest) continue;
+
+            closest = distance;
+            result = player;
+        }
+
+        return result;
+    }
+
+    private static int computePushTicks(Vec3 movement) {
+        double kb = Math.hypot(movement.x * 8000.0D, movement.z * 8000.0D);
+        int ticks = (int) Math.round(0.000408163D * kb + 0.7142857D);
+
+        return Math.max(1, Math.min(5, ticks));
+    }
+
+    private void resetPushState() {
+        this.airPushTicks = 0;
+        this.pushPending = 0;
+        this.pushAttacked = false;
+    }
+
     @EventTarget
     public void onWorld(WorldEvent event) {
         clearHold();
+        resetPushState();
         this.pendingVelocity = null;
         this.pendingTicks = 0;
         this.jumpPending = false;
@@ -366,6 +455,11 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         if (mc.player == null) return;
 
         if (this.mode.is("Hypixel")) {
+            if (this.airPush.getValue() && this.airPushTicks > 0 && !isScaffoldEnabled()) {
+                event.setForward(1.0F);
+                event.setStrafe(0.0F);
+            }
+
             bufferInput(event);
             return;
         }

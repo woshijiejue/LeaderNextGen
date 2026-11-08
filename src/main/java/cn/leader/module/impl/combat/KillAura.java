@@ -3,6 +3,7 @@ package cn.leader.module.impl.combat;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.MotionEvent;
 import cn.leader.event.impl.MoveInputEvent;
+import cn.leader.event.impl.SlowEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.manager.RotationManager;
 import cn.leader.manager.movement.MovementCorrection;
@@ -20,6 +21,7 @@ import cn.leader.util.player.RotationUtil;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -58,9 +60,22 @@ public class KillAura extends Module {
     private final ModeValue keepSprintMode = new ModeValue("Keep Sprint Mode", "Grim", "Off", "Legit", "Grim");
     private final BoolValue swing = new BoolValue("Swing", true);
 
-    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Vanilla", "Predict");
+    private final ModeValue autoBlock = new ModeValue("Auto Block", "Off", "Off", "Vanilla", "Predict",
+            "Pulse", "Guard", "Cycle");
     private final NumberValue blockRange = new NumberValue("Block Range", 4.0F, 0.0F, 6.0F, 0.1F,
             () -> !this.autoBlock.is("Off"));
+    private final NumberValue refreshTicks = new NumberValue("Refresh Ticks", 5, 1, 20, 1,
+            this::holdsPulse);
+    private final BoolValue holdToBlock = new BoolValue("Hold To Block", false,
+            () -> this.autoBlock.is("Guard") || this.autoBlock.is("Cycle"));
+    private final BoolValue smartUnblock = new BoolValue("Smart Unblock", false,
+            () -> this.autoBlock.is("Guard"));
+    private final NumberValue unblockTicks = new NumberValue("Unblock Ticks", 3, 1, 10, 1,
+            () -> this.autoBlock.is("Guard") && this.smartUnblock.getValue());
+    private final BoolValue noBlockAtFirst = new BoolValue("No Block At First", false,
+            () -> this.autoBlock.is("Guard") || this.autoBlock.is("Cycle"));
+    private final BoolValue ignoreSlowdown = new BoolValue("Ignore Slowdown", false,
+            () -> this.autoBlock.is("Cycle"));
 
     private LivingEntity target;
     private float[] aimRotation;
@@ -76,6 +91,14 @@ public class KillAura extends Module {
     private boolean stopPending;
     private int predictHold;
     private int releaseGuard;
+
+    private boolean reusePending;
+    private int refreshLeft;
+    private int cycleTick;
+    private boolean cycleHit;
+    private int smartUnblockLeft;
+    private boolean damageTaken;
+    private LivingEntity blockTarget;
 
     private final java.util.Map<Integer, Integer> lastSwings = new java.util.HashMap<>();
 
@@ -103,6 +126,7 @@ public class KillAura extends Module {
         this.predictHold = 0;
         this.releaseGuard = 0;
         this.lastSwings.clear();
+        resetHoldState();
         this.apsCount = 0;
         this.aps = 0;
         this.apsWindowStart = System.currentTimeMillis();
@@ -159,6 +183,10 @@ public class KillAura extends Module {
             this.firstHit = true;
         }
 
+        if (holdBlockMode()) {
+            tickHoldBlock();
+        }
+
         LivingEntity aimTarget = this.target != null ? this.target : selectTarget(rotationRange());
 
         if (aimTarget == null) {
@@ -166,9 +194,11 @@ public class KillAura extends Module {
             this.target = null;
             clearRequest();
 
-            if (!this.autoBlock.is("Predict")) {
+            if (!this.autoBlock.is("Predict") && !holdBlockMode()) {
                 stopAutoBlock();
             }
+
+            this.cycleHit = false;
             return;
         }
 
@@ -183,7 +213,7 @@ public class KillAura extends Module {
         if (!event.isPost()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
-        if (this.autoBlock.is("Predict")) return;
+        if (this.autoBlock.is("Predict") || holdBlockMode()) return;
 
         if (this.autoBlock.is("Vanilla") && shouldAutoBlock()) {
             EntityUtil.doItemUseWithoutBlock();
@@ -221,16 +251,7 @@ public class KillAura extends Module {
     private void startPredictBlock() {
         if (ActionWindow.attackedThisWindow()) return;
 
-        RotationManager rotationManager = instance.getRotationManager();
-        float yaw = rotationManager.isActive()
-                ? RotationManager.toSentYaw(RotationManager.currentRotations[0])
-                : RotationManager.toSentYaw(mc.player.getYRot());
-        float pitch = rotationManager.isActive()
-                ? RotationManager.currentRotations[1]
-                : mc.player.getXRot();
-
-        EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND, yaw, pitch);
-        this.blocking = true;
+        use();
     }
 
     private boolean shouldPredictBlock() {
@@ -290,14 +311,177 @@ public class KillAura extends Module {
     }
 
     private void stopAutoBlock() {
-        if (!this.blocking) return;
+        release();
+    }
+
+    private boolean release() {
+        if (!this.blocking) return false;
 
         this.blocking = false;
 
-        if (mc.getConnection() == null) return;
+        if (mc.getConnection() == null) return false;
 
         PacketUtil.sendPacket(new ServerboundPlayerActionPacket(
                 ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
+        return true;
+    }
+
+    private void use() {
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+
+        RotationManager rotationManager = instance.getRotationManager();
+        float yaw = rotationManager.isActive()
+                ? RotationManager.toSentYaw(RotationManager.currentRotations[0])
+                : RotationManager.toSentYaw(mc.player.getYRot());
+        float pitch = rotationManager.isActive()
+                ? RotationManager.currentRotations[1]
+                : mc.player.getXRot();
+
+        EntityUtil.interactItem(mc.player, InteractionHand.MAIN_HAND, yaw, pitch);
+        this.blocking = true;
+    }
+
+    private boolean holdBlockMode() {
+        return this.autoBlock.is("Pulse") || this.autoBlock.is("Guard") || this.autoBlock.is("Cycle");
+    }
+
+    private boolean holdsPulse() {
+        return this.autoBlock.is("Pulse");
+    }
+
+    private void tickHoldBlock() {
+        if (mc.player == null || mc.level == null) return;
+
+        boolean wanted = mc.player.getMainHandItem().is(ItemTags.SWORDS)
+                && shouldAutoBlock()
+                && (!this.holdToBlock.getValue() || mc.options.keyUse.isDown());
+
+        if (!wanted) {
+            release();
+            resetHoldState();
+            return;
+        }
+
+        if (this.blockTarget != this.target) {
+            this.blockTarget = this.target;
+            this.damageTaken = false;
+        }
+
+        if (mc.player.hurtTime > 0) {
+            this.damageTaken = true;
+        }
+
+        if (this.noBlockAtFirst.getValue() && !this.damageTaken) {
+            release();
+            return;
+        }
+
+        if (this.autoBlock.is("Guard") && this.smartUnblock.getValue()) {
+            Velocity velocity = getModule(Velocity.class);
+
+            if (mc.player.hurtTime > 0 && velocity != null && velocity.isHandlingKnockback()) {
+                this.smartUnblockLeft = this.unblockTicks.getValue().intValue();
+            }
+
+            if (this.smartUnblockLeft > 0) {
+                this.smartUnblockLeft--;
+                release();
+                return;
+            }
+        }
+
+        switch (this.autoBlock.getValue()) {
+            case "Pulse" -> tickPulse();
+            case "Guard" -> tickGuard();
+            case "Cycle" -> tickCycle();
+        }
+    }
+
+    private void tickPulse() {
+        if (this.reusePending) {
+            this.reusePending = false;
+            use();
+            return;
+        }
+
+        if (!this.blocking) {
+            this.refreshLeft = refreshInterval();
+            use();
+            return;
+        }
+
+        if (--this.refreshLeft <= 0) {
+            this.refreshLeft = refreshInterval();
+
+            if (release()) {
+                this.reusePending = true;
+            }
+        }
+    }
+
+    private void tickGuard() {
+        if (!this.blocking) {
+            use();
+        }
+    }
+
+    private void tickCycle() {
+        this.cycleTick++;
+
+        if (this.cycleTick > 3) {
+            this.cycleTick = 1;
+        }
+
+        if (this.cycleTick == 3) {
+            this.cycleHit = true;
+            release();
+            return;
+        }
+
+        this.cycleHit = false;
+
+        if (!this.blocking) {
+            use();
+        }
+    }
+
+    private void tickHoldAttack() {
+        boolean cycle = this.autoBlock.is("Cycle");
+
+        if (!attackReady(true, cycle)) return;
+        if (cycle && !this.cycleHit) return;
+
+        this.cycleHit = false;
+
+        if (this.blocking) {
+            release();
+        }
+
+        hit();
+        use();
+    }
+
+    private void resetHoldState() {
+        this.reusePending = false;
+        this.refreshLeft = refreshInterval();
+        this.cycleTick = 0;
+        this.cycleHit = false;
+        this.smartUnblockLeft = 0;
+        this.damageTaken = false;
+        this.blockTarget = null;
+    }
+
+    private int refreshInterval() {
+        return Math.max(1, this.refreshTicks.getValue().intValue());
+    }
+
+    @EventTarget
+    public void onSlow(SlowEvent event) {
+        if (!this.autoBlock.is("Cycle") || !this.ignoreSlowdown.getValue()) return;
+        if (!this.blocking) return;
+        if (!mc.player.getMainHandItem().is(ItemTags.SWORDS)) return;
+
+        event.setCancelled(true);
     }
 
     private boolean scaffoldBusy() {
@@ -305,11 +489,15 @@ public class KillAura extends Module {
         return scaffold != null && scaffold.isEnabled();
     }
 
-    private boolean attackReady() {
+    private boolean attackReady(boolean holdMode, boolean ignoreInterval) {
         if (mc.player == null || this.target == null) return false;
-        if (System.currentTimeMillis() + ATTACK_EPSILON < this.nextAttackAt) return false;
-        if (mc.player.isUsingItem() && !this.blocking) return false;
-        if (mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
+
+        if (!ignoreInterval && System.currentTimeMillis() + ATTACK_EPSILON < this.nextAttackAt) return false;
+
+        if (!holdMode) {
+            if (mc.player.isUsingItem() && !this.blocking) return false;
+            if (mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
+        }
 
         return inRange(this.target);
     }
@@ -317,7 +505,12 @@ public class KillAura extends Module {
     private void tryAttack() {
         if (this.autoBlock.is("Predict") && (this.predictHold > 0 || this.blocking || this.releaseGuard > 0)) return;
 
-        if (!attackReady()) return;
+        if (holdBlockMode()) {
+            tickHoldAttack();
+            return;
+        }
+
+        if (!attackReady(false, false)) return;
 
         if (!this.firstHit && this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return;
 
@@ -325,6 +518,10 @@ public class KillAura extends Module {
 
         if (!ActionWindow.tryUse()) return;
 
+        hit();
+    }
+
+    private void hit() {
         if (mc.gameMode != null) {
             mc.gameMode.attack(mc.player, this.target);
         }
