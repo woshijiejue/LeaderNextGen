@@ -9,7 +9,9 @@ import cn.leader.util.animation.EasingAnimation;
 import cn.leader.util.render.DragonTheme;
 import cn.leader.util.render.Fonts;
 import cn.leader.util.render.PanelRenderer;
+import cn.leader.util.render.Atmosphere;
 import cn.leader.util.render.SkiaRender;
+import cn.leader.util.render.TerrainTheme;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -19,19 +21,20 @@ import org.jetbrains.skija.ClipMode;
 import org.jetbrains.skija.Rect;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class ClickGUIScreen extends Screen implements IMinecraft {
     private final List<Panel> panels = new ArrayList<>();
+    private final TerrainClickGUI terrain;
     private final EasingAnimation openAnimation = new EasingAnimation(Easing.EASE_OUT_QUART, 250);
     private float scrollOffset;
     private float contentHeight;
-    private int gridColumns = 1;
-    private float gridGap = 8.0F;
-    private float gridLeft = 136.0F;
+    private final float[] columnHeights = new float[Category.values().length];
 
     public ClickGUIScreen() {
         super(Component.literal("ClickGUI"));
+        terrain = new TerrainClickGUI(instance.getModuleManager().getModuleMap().values());
         for (Category category : Category.values()) {
             panels.add(new Panel(category, 136, 62));
         }
@@ -64,10 +67,14 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
         float progress = (float) openAnimation.getValue();
         float width = mc.getWindow().getGuiScaledWidth();
         float height = mc.getWindow().getGuiScaledHeight();
+        if (TerrainTheme.active()) {
+            terrain.render(canvas, terrainLayout(), width, height, mouseX(), mouseY(), progress);
+            return;
+        }
 
         SkiaRender.verticalGradient(canvas, 0, 0, width, height, 0,
-                SkiaRender.alpha(0xFF0B0B12, 0.94F * progress),
-                SkiaRender.alpha(0xFF171421, 0.94F * progress));
+                SkiaRender.alpha(Atmosphere.active() ? 0xBA4A607B : 0xFF0B0B12, 0.94F * progress),
+                SkiaRender.alpha(Atmosphere.active() ? 0xDB17233A : 0xFF171421, 0.94F * progress));
 
         PostProcessing post = instance.getModuleManager().getModule(PostProcessing.class);
         if (post == null || (post.isEnabled() && post.screenDim.getValue())) {
@@ -76,20 +83,21 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
 
         float mouseX = mouseX();
         float mouseY = mouseY();
-        float contentMouseY = mouseY - scrollOffset - (1 - progress) * 20;
+        float offsetY = scrollOffset + (1 - progress) * 20;
+        float contentMouseY = mouseY - offsetY;
 
         layoutPanels(width, height);
         canvas.save();
         canvas.clipRect(Rect.makeXYWH(0, 0, width, height), ClipMode.INTERSECT, true);
-        canvas.translate(0, scrollOffset + (1 - progress) * 20);
+        canvas.translate(0, offsetY);
         Panel hoveredPanel = null;
         for (Panel panel : panels) {
-            panel.render(canvas, mouseX, contentMouseY, progress);
+            panel.render(canvas, mouseX, contentMouseY, progress, -offsetY, height - offsetY);
             if (panel.isHovered(mouseX, contentMouseY)) hoveredPanel = panel;
         }
         canvas.restore();
 
-        renderPortrait(canvas, width, height, progress);
+        if (!Atmosphere.active()) renderPortrait(canvas, width, height, progress);
 
         String description = hoveredPanel == null ? null : hoveredPanel.hoveredDescription(mouseX, contentMouseY);
         if (description != null && !description.isEmpty() && progress > 0.9F) {
@@ -97,22 +105,20 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
             float w = font.getStringWidth(description) + 10;
             float x = Math.min(mouseX + 8, width - w - 2);
             float y = mouseY + 8;
-            PanelRenderer.panel(canvas, x, y, w, 13, 4, 1.0F, 0);
+            PanelRenderer.panel(canvas, x, y, w, 13, 4, 1.0F, 0, false);
             font.drawStringCenteredY(canvas, description, x + 5, y + 6.5F, 0xFFE4E4EA, false);
         }
     }
 
     private void layoutPanels(float width, float height) {
 
-        float portraitSpace = width >= 300.0F ? 154.0F : 0.0F;
-        gridLeft = 14.0F;
-        gridGap = 10.0F;
+        float portraitSpace = width >= 300.0F && !Atmosphere.active() ? 154.0F : 0.0F;
+        float gridLeft = 14.0F;
+        float gridGap = 10.0F;
         float panelWidth = Panel.WIDTH;
         float availableWidth = Math.max(panelWidth, width - portraitSpace - gridLeft - 10.0F);
-        gridColumns = Math.max(1, (int) ((availableWidth + gridGap) / (panelWidth + gridGap)));
-
-        float[] columnHeights = new float[gridColumns];
-        for (int i = 0; i < gridColumns; i++) columnHeights[i] = 0.0F;
+        int gridColumns = Math.clamp((int) ((availableWidth + gridGap) / (panelWidth + gridGap)), 1, columnHeights.length);
+        Arrays.fill(columnHeights, 0.0F);
         for (int index = 0; index < panels.size(); index++) {
             Panel panel = panels.get(index);
             int column = index % gridColumns;
@@ -137,6 +143,12 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (TerrainTheme.active()) {
+            boolean handled = terrain.mouseClicked(terrainLayout(), (float) event.x(), (float) event.y(),
+                    event.button(), this::onClose);
+            if (!TerrainTheme.active()) instance.getConfigManager().saveAll();
+            return handled || super.mouseClicked(event, doubleClick);
+        }
         float mouseX = (float) event.x();
         float mouseY = (float) event.y() - scrollOffset - (1.0F - (float) openAnimation.getValue()) * 20.0F;
         int button = event.button();
@@ -148,6 +160,7 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
             }
         }
 
+        if (TerrainTheme.active()) instance.getConfigManager().saveAll();
         return handled || super.mouseClicked(event, doubleClick);
     }
 
@@ -156,6 +169,8 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
         float mouseX = (float) event.x();
         float mouseY = (float) event.y() - scrollOffset - (1.0F - (float) openAnimation.getValue()) * 20.0F;
         int button = event.button();
+        var layout = terrainLayout();
+        terrain.mouseReleased(layout.mouseX(mouseX), layout.mouseY((float) event.y()), button);
         for (Panel panel : panels) {
             panel.mouseReleased(mouseX, mouseY, button);
         }
@@ -165,6 +180,7 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (TerrainTheme.active()) return terrain.mouseScrolled(terrainLayout(), mouseX, mouseY, scrollY);
         float viewHeight = mc.getWindow().getGuiScaledHeight();
         float bottom = 0.0F;
         for (Panel panel : panels) bottom = Math.max(bottom, panel.getBottom());
@@ -172,6 +188,16 @@ public class ClickGUIScreen extends Screen implements IMinecraft {
         float minScroll = Math.min(0, viewHeight - bottom - 12.0F);
         scrollOffset = Math.max(minScroll, Math.min(0, scrollOffset + (float) scrollY * 28.0F));
         return true;
+    }
+
+    private TerrainClickGUI.Layout terrainLayout() {
+        return TerrainClickGUI.Layout.create(mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
+    }
+
+    @Override
+    public void removed() {
+        terrain.mouseReleased(0, 0, 0);
+        super.removed();
     }
 
     @Override

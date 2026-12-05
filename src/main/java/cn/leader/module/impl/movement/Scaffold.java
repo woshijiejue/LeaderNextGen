@@ -2,6 +2,7 @@ package cn.leader.module.impl.movement;
 
 import cn.injection.accessor.MultiPlayerGameModeAccessor;
 import cn.leader.event.base.annotation.EventTarget;
+import cn.leader.event.impl.EarlyPlaceEvent;
 import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.event.impl.PacketEvent;
 import cn.leader.event.impl.UpdateEvent;
@@ -18,8 +19,8 @@ import cn.leader.util.misc.TimerUtil;
 import cn.leader.util.network.ActionWindow;
 import cn.leader.util.network.PacketOrderGuard;
 import cn.leader.util.player.ItemUtils;
+import cn.leader.util.player.MovementUtil;
 import cn.leader.util.player.PlaceInfo;
-import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
@@ -32,11 +33,11 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.Arrays;
 import java.util.Random;
 
 public final class Scaffold extends Module {
@@ -44,12 +45,9 @@ public final class Scaffold extends Module {
     private static final int NO_BLOCK = -1;
     private static final int OFFHAND = -2;
 
-    private static final float[] YAW_CANDIDATES = {-135.0F, -90.0F, -45.0F, 0.0F, 45.0F, 90.0F, 135.0F, 180.0F};
-    private static final float[] PITCH_CANDIDATES = {75.0F, 82.0F, 87.0F};
+    private final ModeValue mode = new ModeValue("Mode", "Normal", "Normal", "Telly", "Snap");
 
-    private final ModeValue mode = new ModeValue("Mode", "Normal", "Normal", "Telly");
-
-    private final ModeValue rotationMode = new ModeValue("Rotation Mode", "Static", "Static", "Hypixel", "Heypixel");
+    private final ModeValue rotationMode = new ModeValue("Rotation Mode", "Static", "Static", "Strict", "Hypixel", "Heypixel");
     private final NumberValue rotationSpeed = new NumberValue("Rotation Speed", 127, 10, 180, 1,
             () -> !this.rotationMode.is("Hypixel"));
     private final NumberValue rotationSpeed2 = new NumberValue("Rotation Speed 2", 36, 10, 180, 1,
@@ -58,13 +56,13 @@ public final class Scaffold extends Module {
             () -> this.mode.is("Telly"));
     private final NumberValue tellyTicks = new NumberValue("Telly Ticks", 1, 0, 6, 1,
             () -> this.mode.is("Telly"));
-    private final BoolValue degrees45 = new BoolValue("45 Degrees", false);
+    private final BoolValue degrees45 = new BoolValue("45 Degrees", false,
+            () -> this.mode.is("Snap") || this.mode.is("Telly"));
 
     private final ModeValue raycast = new ModeValue("Raycast", "Normal", "Off", "Normal", "Strict");
-    private final BoolValue selfRescue = new BoolValue("Self Rescue", true);
+    private final BoolValue selfRescue = new BoolValue("Self Rescue", true,
+            () -> !this.mode.is("Snap"));
     private final BoolValue toggleOnTeleport = new BoolValue("Toggle On Teleport", false);
-    private final BoolValue snap = new BoolValue("Snap", false, () -> this.mode.is("Normal"));
-    private final BoolValue semiSnap = new BoolValue("Semi Snap", false);
 
     private final ModeValue swapMode = new ModeValue("Swap Mode", "Normal", "Normal", "Silent", "None");
     private final BoolValue swapBack = new BoolValue("Swap Back", true,
@@ -76,6 +74,11 @@ public final class Scaffold extends Module {
 
     private final NumberValue placeDelayMin = new NumberValue("Min Place Delay", 0, 0, 200, 1);
     private final NumberValue placeDelayMax = new NumberValue("Max Place Delay", 50, 0, 200, 1);
+
+    private final NumberValue snapRange = new NumberValue("Search Range", 0.6F, 0.1F, 1.0F, 0.05F,
+            () -> this.mode.is("Snap"));
+    private final NumberValue snapPlaceDelay = new NumberValue("Snap Place Delay", 0, 0, 5, 1,
+            () -> this.mode.is("Snap"));
 
     private final BoolValue keepY = new BoolValue("Keep Y", false);
     private final BoolValue autoSneak = new BoolValue("Auto Sneak", false);
@@ -94,7 +97,6 @@ public final class Scaffold extends Module {
     private int rotateCount;
     private float forwardInput;
     private float strafeInput;
-    private float inputYaw;
     private float rawInputYaw;
     private double lengthSqr = 4.5D * 4.5D;
 
@@ -105,6 +107,13 @@ public final class Scaffold extends Module {
     private boolean restoreOnDisable;
     private boolean emergencyPlacement;
     private boolean pearlSent;
+
+    private static final double[] FACE_SAMPLES = {0.15D, 0.5D, 0.85D};
+    private static final double[] EDGE_SAMPLES = {0.02D, 0.15D, 0.5D, 0.85D, 0.98D};
+    private float snapPitch;
+    private int snapDelay;
+
+    private record SnapPlacement(BlockPos support, Direction face, float[] rotation) {}
 
     public Scaffold() {
         super("Scaffold", Category.Movement);
@@ -148,20 +157,30 @@ public final class Scaffold extends Module {
         this.restorePending = false;
         this.emergencyPlacement = false;
         this.pearlSent = false;
+        this.forwardInput = 0.0F;
+        this.strafeInput = 0.0F;
+        this.snapPitch = Float.NaN;
+        this.snapDelay = 0;
         this.placeTimer.reset();
     }
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
-        if (auraBusy()) return;
 
         restorePendingSlot();
 
         this.emergencyPlacement = false;
 
         this.blockSlot = findBlockSlot();
-        if (this.blockSlot == NO_BLOCK) return;
+        if (this.blockSlot == NO_BLOCK || auraBusy()) {
+            this.blockSlot = NO_BLOCK;
+            instance.getRotationManager().clearRequest(this);
+            this.blockPos = null;
+            this.direction = null;
+            this.snapDelay = 0;
+            return;
+        }
 
         if (mc.player.onGround()) {
             this.airTicks = 0;
@@ -170,10 +189,15 @@ public final class Scaffold extends Module {
             this.airTicks++;
         }
 
-        getBlockInfo();
-
         if (this.autoSneak.getValue()) {
             updateSneak();
+        }
+
+        getBlockInfo();
+
+        if (this.mode.is("Snap")) {
+            handleSnap();
+            return;
         }
 
         if (this.selfRescue.getValue() && handleSelfRescue()) {
@@ -214,14 +238,14 @@ public final class Scaffold extends Module {
         instance.getRotationManager().request(this, target, 180.0F, correction());
         sendRotation(target);
 
-        place();
+        place(target);
         return true;
     }
 
     private void handleTelly() {
         if (mc.player.onGround() && (this.strafeInput != 0.0F || this.forwardInput != 0.0F)) {
             float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
-            float yaw = this.semiSnap.getValue() ? snap45(this.rawInputYaw) : this.rawInputYaw;
+            float yaw = this.degrees45.getValue() ? snap45(this.rawInputYaw) : this.rawInputYaw;
             requestRotation(new float[]{yaw, pitch}, this.rotationBackSpeed.getValue());
             return;
         }
@@ -237,37 +261,74 @@ public final class Scaffold extends Module {
         }
 
         requestRotation(this.rotation, speed);
-
-        if (this.airTicks > this.tellyTicks.getValue().intValue()) {
-            place();
-        }
     }
 
     private void handleNormal() {
-        if (!onAir() || this.blockPos == null || this.direction == null) {
-            snapView();
+        if (this.rotationMode.is("Strict")) {
+            if (this.blockPos != null && this.direction != null) {
+                float[] target = findRotation(this.blockPos, this.direction,
+                        this.rotation != null ? this.rotation
+                                : new float[]{mc.player.getYRot(), mc.player.getXRot()});
+                if (target != null) this.rotation = target;
+            }
+
+            if (this.rotation == null) {
+                this.rotation = new float[]{Mth.wrapDegrees(mc.player.getYRot() - 135.0F), 82.0F};
+            }
+            requestRotation(this.rotation, 180.0F);
             return;
         }
 
-        if (!this.snap.getValue() || !mc.player.onGround() || overEdge()) {
-            this.rotation = getRotation(this.blockPos, this.direction);
-            if (this.rotation != null) {
-                requestRotation(this.rotation, this.rotationSpeed.getValue());
-            }
-        } else {
-            snapView();
-        }
+        if (this.blockPos == null || this.direction == null) return;
 
-        place();
+        requestRotation(this.rotation, this.rotationSpeed.getValue());
     }
 
-    private void snapView() {
-        if (!this.semiSnap.getValue() || mc.player == null) return;
-        if (this.forwardInput == 0.0F && this.strafeInput == 0.0F) return;
+    private void handleSnap() {
+        if (this.blockPos != null) {
+            this.snapPitch = this.rotation[1];
+            instance.getRotationManager().snap(this, this.rotation, correction());
+            return;
+        }
+        this.snapDelay = 0;
+        float[] current = RotationManager.currentRotations;
+        if (Float.isNaN(this.snapPitch)) this.snapPitch = current[1];
+        float yaw = nearestDiagonalYaw(mc.player.getYRot(), current[0]);
+        requestRotation(new float[]{yaw, this.snapPitch}, this.rotationSpeed.getValue());
+    }
 
-        float yaw = snap45(mc.player.getYRot());
-        float pitch = this.rotation != null ? this.rotation[1] : mc.player.getXRot();
-        requestRotation(new float[]{yaw, pitch}, this.rotationSpeed.getValue());
+    @EventTarget
+    public void onEarlyPlace(EarlyPlaceEvent event) {
+        if (mc.player == null || mc.level == null || mc.gameMode == null || this.blockPos == null) return;
+        if (this.mode.is("Telly") && this.airTicks <= this.tellyTicks.getValue().intValue()) return;
+        if (this.mode.is("Snap") && this.snapDelay < this.snapPlaceDelay.getValue().intValue()) {
+            this.snapDelay++;
+            return;
+        }
+        if (place(new float[]{event.getYaw(), event.getPitch()})) {
+            event.markPlaced();
+            this.snapDelay = 0;
+            this.blockPos = null;
+            this.direction = null;
+        }
+    }
+
+    private BlockHitResult raycast(float[] rotation) {
+        Vec3 eye = mc.player.getEyePosition();
+        Vec3 end = eye.add(Vec3.directionFromRotation(rotation[1], rotation[0])
+                .scale(mc.player.blockInteractionRange()));
+
+        BlockHitResult hit = mc.level.clip(new ClipContext(eye, end,
+                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
+
+        return hit.getType() == HitResult.Type.BLOCK ? hit : null;
+    }
+
+    private static float nearestDiagonalYaw(float cameraYaw, float silentYaw) {
+        float left = Mth.wrapDegrees(cameraYaw - 45.0F);
+        float right = Mth.wrapDegrees(cameraYaw + 45.0F);
+        return Math.abs(Mth.wrapDegrees(silentYaw - left)) <= Math.abs(Mth.wrapDegrees(silentYaw - right))
+                ? left : right;
     }
 
     private static float snap45(float yaw) {
@@ -286,28 +347,27 @@ public final class Scaffold extends Module {
                 mc.player.onGround(), mc.player.horizontalCollision));
     }
 
-    private void place() {
-        if (!onAir() || this.blockPos == null || this.direction == null) return;
-        if (!canUseBlockResult()) return;
+    private boolean place(float[] rotations) {
+        if (this.blockPos == null || this.direction == null || !canUseBlockResult()) return false;
+        if (!mc.level.getBlockState(this.blockPos.relative(this.direction)).canBeReplaced()) return false;
+        if (!this.emergencyPlacement && isPlaceDelayed()) return false;
 
-        if (!this.emergencyPlacement && isPlaceDelayed()) return;
-
-        if (this.raycast.is("Normal") || this.raycast.is("Strict")) {
-            float[] current = this.rotation != null
-                    ? this.rotation
-                    : new float[]{mc.player.getYRot(), mc.player.getXRot()};
-            Direction face = this.raycast.is("Strict") ? this.direction : null;
-
-            if (!overBlock(current, this.blockPos, face)) return;
+        BlockHitResult hit = raycast(rotations);
+        if (hit != null && hit.getBlockPos().equals(this.blockPos) && hit.getDirection() == this.direction) {
+            return performPlace(hit.getLocation());
         }
+        if (this.mode.is("Snap") || this.rotationMode.is("Strict") || this.raycast.is("Strict")) return false;
+        if (this.raycast.is("Normal") && (hit == null || !this.blockPos.equals(hit.getBlockPos()))) return false;
+        return performPlace(getFaceCenter(this.blockPos, this.direction));
+    }
 
-        if (!ActionWindow.tryUse()) return;
+    private boolean performPlace(Vec3 hitPoint) {
+        if (!ActionWindow.tryUse()) return false;
 
         InteractionHand hand = swap();
-        if (hand == null) return;
+        if (hand == null) return false;
 
-        BlockHitResult hit = new BlockHitResult(getVec3(this.blockPos, this.direction),
-                this.direction, this.blockPos, false);
+        BlockHitResult hit = new BlockHitResult(hitPoint, this.direction, this.blockPos, false);
 
         InteractionResult result = mc.gameMode.useItemOn(mc.player, hand, hit);
         if (result.consumesAction()) {
@@ -316,6 +376,7 @@ public final class Scaffold extends Module {
         }
 
         swapBack();
+        return result.consumesAction();
     }
 
     private boolean isPlaceDelayed() {
@@ -327,15 +388,38 @@ public final class Scaffold extends Module {
     }
 
     private void getBlockInfo() {
-        this.lengthSqr = 4.5D * 4.5D;
+        this.lengthSqr = mc.player.blockInteractionRange() * mc.player.blockInteractionRange();
         this.blockPos = null;
         this.direction = null;
-
-        if (!onAir()) return;
 
         Vec3 eye = mc.player.getEyePosition();
         int baseY = getYLevel();
         BlockPos base = BlockPos.containing(eye.x, baseY, eye.z);
+        if (this.mode.is("Snap")) {
+            SnapPlacement placement = findSnapPlacement(eye, base);
+            if (placement != null) {
+                this.blockPos = placement.support();
+                this.direction = placement.face();
+                this.rotation = placement.rotation();
+            }
+            return;
+        }
+
+        if (!mc.level.getBlockState(base).canBeReplaced()) {
+            if (!mc.player.onGround()) return;
+
+            Vec3 intendedMovement = predictMovement();
+            Vec3 predictedMovement = mc.player.getDeltaMovement().add(intendedMovement.x, 0.0D,
+                    intendedMovement.z);
+            double horizontal = Math.hypot(predictedMovement.x, predictedMovement.z);
+            if (horizontal < 1.0E-4D) return;
+            double lookAhead = 0.75D / horizontal;
+            BlockPos next = BlockPos.containing(eye.x + predictedMovement.x * lookAhead, baseY,
+                    eye.z + predictedMovement.z * lookAhead);
+            if (next.equals(base) || !mc.level.getBlockState(next).canBeReplaced()) return;
+            checkBlock(eye, next);
+            return;
+        }
 
         if (checkBlock(eye, base)) return;
 
@@ -363,10 +447,67 @@ public final class Scaffold extends Module {
         }
     }
 
-    private boolean checkBlock(Vec3 eye, BlockPos pos) {
-        if (!onAir() || pos.getY() > getYLevel()) return false;
+    private SnapPlacement findSnapPlacement(Vec3 eye, BlockPos base) {
+        Vec3 movement = mc.player.getDeltaMovement().add(predictMovement());
+        double horizontal = Math.hypot(movement.x, movement.z);
+        double scale = horizontal < 1.0E-4D ? 0.0D : this.snapRange.getValue() / horizontal;
+        BlockPos next = BlockPos.containing(eye.x + movement.x * scale, base.getY(),
+                eye.z + movement.z * scale);
+        float[] reference = RotationManager.currentRotations;
+        SnapPlacement best = null;
+        int minX = Math.min(base.getX(), next.getX());
+        int maxX = Math.max(base.getX(), next.getX());
+        int minZ = Math.min(base.getZ(), next.getZ());
+        int maxZ = Math.max(base.getZ(), next.getZ());
 
-        Vec3 center = Vec3.atBottomCenterOf(pos);
+        // Include both adjacent cells when the look-ahead crosses a corner.
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                best = checkSnapBlock(new BlockPos(x, base.getY(), z), reference, best);
+            }
+        }
+        if (best != null || !mc.level.getBlockState(base).canBeReplaced()) return best;
+
+        for (int distance = 1; distance <= 6 && best == null; distance++) {
+            for (int x = -distance; x <= distance; x++) {
+                int remaining = distance - Math.abs(x);
+                for (int z = -remaining; z <= remaining; z++) {
+                    int drop = remaining - Math.abs(z);
+                    BlockPos target = base.offset(x, -drop, z);
+                    if (drop == 0 && target.getX() >= minX && target.getX() <= maxX
+                            && target.getZ() >= minZ && target.getZ() <= maxZ) continue;
+                    best = checkSnapBlock(target, reference, best);
+                }
+            }
+        }
+        return best;
+    }
+
+    private SnapPlacement checkSnapBlock(BlockPos target, float[] reference, SnapPlacement best) {
+        if (!mc.level.getBlockState(target).canBeReplaced()) return best;
+
+        for (Direction face : Direction.values()) {
+            BlockPos support = target.relative(face.getOpposite());
+            BlockState state = mc.level.getBlockState(support);
+            if (state.getCollisionShape(mc.level, support).isEmpty()
+                    || state.getMenuProvider(mc.level, support) != null) continue;
+
+            float[] candidate = findRotation(support, face, reference);
+            if (candidate != null && (best == null || betterRotation(candidate, best.rotation(), reference))) {
+                best = new SnapPlacement(support, face, candidate);
+            }
+        }
+        return best;
+    }
+
+    private boolean checkBlock(Vec3 eye, BlockPos pos) {
+        if (pos.getY() > getYLevel()) return false;
+        if (!mc.level.getBlockState(pos).canBeReplaced()) return false;
+
+        Vec3 center = Vec3.atCenterOf(pos);
+        boolean found = false;
+        float[] reference = RotationManager.currentRotations;
+        float bestCost = Float.MAX_VALUE;
 
         for (Direction dir : Direction.values()) {
             Vec3 normal = dir.getUnitVec3();
@@ -384,97 +525,131 @@ public final class Scaffold extends Module {
             if (relevant.dot(normal) < 0.0D) continue;
             if (face == Direction.UP && moving() && !jumpKeyDown()) continue;
 
-            this.lengthSqr = relevant.lengthSqr();
+            float[] candidate = findRotation(support, face, reference);
+            if (candidate == null) continue;
+
+            float cost = aimCost(candidate, reference);
+            if (cost >= bestCost) continue;
+            bestCost = cost;
             this.blockPos = support;
             this.direction = face;
-            return true;
+            this.rotation = candidate;
+            found = true;
         }
 
-        return false;
+        if (found) this.lengthSqr = eye.distanceToSqr(getFaceCenter(this.blockPos, this.direction));
+        return found;
     }
 
     private float[] getRotation(BlockPos pos, Direction face) {
         if (this.rotation == null) {
             return new float[]{Mth.wrapDegrees(mc.player.getYRot() - 135.0F), 82.0F};
         }
-        if (!onAir() || pos == null || face == null) {
-            return this.rotation;
-        }
+        if (!onAir() || pos == null || face == null) return this.rotation;
 
-        float[] calculated = PlaceInfo.rotationTo(mc.player.getEyePosition(), getVec3(pos, face));
-        if (this.semiSnap.getValue()) {
-            calculated = new float[]{snap45(calculated[0]), calculated[1]};
-        }
-
-        if (this.raycast.is("Off")) {
-            return calculated;
-        }
-
-        Direction checkFace = this.raycast.is("Strict") ? face : null;
-
-        float[] yaws = sortByInputYaw(YAW_CANDIDATES.clone());
-        float[] finalYaws = Arrays.copyOf(yaws, yaws.length + 1);
-        finalYaws[yaws.length] = calculated[0];
-
-        for (float yaw : finalYaws) {
-            if (this.degrees45.getValue() && yaw % 90.0F == 0.0F) continue;
-
-            for (float pitch : PITCH_CANDIDATES) {
-                float[] candidate = {
-                        yaw + (float) randomOffset(0.3D),
-                        pitch + (float) randomOffset(0.3D)
-                };
-                if (overBlock(candidate, pos, checkFace)) {
-                    return candidate;
-                }
-            }
-
-            for (int pitch = -90; pitch < 90; pitch++) {
-                float[] candidate = {yaw, pitch};
-                if (overBlock(candidate, pos, checkFace)) {
-                    return candidate;
-                }
-            }
-        }
-
-        return calculated;
+        return findRotation(pos, face, this.rotation);
     }
 
-    private float[] sortByInputYaw(float[] yaws) {
-        return sortByBase(yaws, Mth.wrapDegrees(this.inputYaw - 180.0F));
+    private float aimCost(float[] candidate, float[] reference) {
+        return Math.abs(Mth.wrapDegrees(candidate[0] - reference[0])) + Math.abs(candidate[1] - reference[1]);
     }
 
-    private float[] sortByBase(float[] yaws, float baseYaw) {
-
-        for (int i = 1; i < yaws.length; i++) {
-            float key = yaws[i];
-            int j = i - 1;
-
-            while (j >= 0 && Math.abs(Mth.wrapDegrees(baseYaw - yaws[j]))
-                    > Math.abs(Mth.wrapDegrees(baseYaw - key))) {
-                yaws[j + 1] = yaws[j];
-                j--;
-            }
-            yaws[j + 1] = key;
+    private boolean betterRotation(float[] candidate, float[] best, float[] reference) {
+        if (best == null) return true;
+        boolean snap = this.mode.is("Snap");
+        if (snap) {
+            boolean candidateKeepsSprint = preservesSprint(candidate[0]);
+            if (candidateKeepsSprint != preservesSprint(best[0])) return candidateKeepsSprint;
         }
-
-        return yaws;
+        int byDistance = Float.compare(aimCost(candidate, reference), aimCost(best, reference));
+        if (byDistance != 0 || !snap || !this.degrees45.getValue()) return byDistance < 0;
+        float cameraYaw = mc.player.getYRot();
+        return Math.abs(Mth.wrapDegrees(candidate[0] - nearestDiagonalYaw(cameraYaw, candidate[0])))
+                < Math.abs(Mth.wrapDegrees(best[0] - nearestDiagonalYaw(cameraYaw, best[0])));
     }
 
-    private boolean overBlock(float[] rotation, BlockPos pos, Direction face) {
-        if (mc.level == null || mc.player == null) return false;
+    private boolean preservesSprint(float yaw) {
+        if (correction() != MovementCorrection.Silent) return this.forwardInput > 0.0F;
+        float delta = Mth.wrapDegrees(mc.player.getYRot() - yaw);
+        return MovementUtil.correctedForward(this.forwardInput, this.strafeInput, delta) > 0;
+    }
+
+    private float[] findRotation(BlockPos pos, Direction face, float[] reference) {
+        if (mc.level == null || mc.player == null) return null;
+
+        BlockState state = mc.level.getBlockState(pos);
+        var shape = state.getShape(mc.level, pos);
+        if (shape.isEmpty()) return null;
+        AABB bounds = shape.bounds();
+        if (bounds.maxX <= bounds.minX || bounds.maxY <= bounds.minY || bounds.maxZ <= bounds.minZ) return null;
 
         Vec3 eye = mc.player.getEyePosition();
-        Vec3 end = eye.add(Vec3.directionFromRotation(rotation[1], rotation[0])
-                .scale(mc.player.blockInteractionRange() + 0.5D));
 
-        BlockHitResult hit = mc.level.clip(new ClipContext(eye, end,
-                ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, mc.player));
+        if (!this.mode.is("Snap") && this.rotationMode.is("Strict")) {
+            float[] centerRotation = PlaceInfo.rotationTo(eye, getFaceCenter(pos, face));
+            BlockHitResult centerHit = raycast(centerRotation);
+            if (centerHit != null && centerHit.getBlockPos().equals(pos)
+                    && centerHit.getDirection() == face) return centerRotation;
+        }
 
-        if (hit.getType() != HitResult.Type.BLOCK) return false;
-        if (!hit.getBlockPos().equals(pos)) return false;
+        boolean snap = this.mode.is("Snap");
+        float[] best = snap && hitsFace(raycast(reference), pos, face) ? reference : null;
+        double[] samples = snap ? EDGE_SAMPLES : FACE_SAMPLES;
 
-        return face == null || hit.getDirection() == face;
+        for (double u : samples) {
+            for (double v : samples) {
+                double x = pos.getX() + (bounds.minX + bounds.maxX) * 0.5D;
+                double y = pos.getY() + (bounds.minY + bounds.maxY) * 0.5D;
+                double z = pos.getZ() + (bounds.minZ + bounds.maxZ) * 0.5D;
+                switch (face) {
+                    case WEST -> {
+                        x = pos.getX() + bounds.minX;
+                        y = pos.getY() + bounds.minY + (bounds.maxY - bounds.minY) * u;
+                        z = pos.getZ() + bounds.minZ + (bounds.maxZ - bounds.minZ) * v;
+                    }
+                    case EAST -> {
+                        x = pos.getX() + bounds.maxX;
+                        y = pos.getY() + bounds.minY + (bounds.maxY - bounds.minY) * u;
+                        z = pos.getZ() + bounds.minZ + (bounds.maxZ - bounds.minZ) * v;
+                    }
+                    case DOWN -> {
+                        x = pos.getX() + bounds.minX + (bounds.maxX - bounds.minX) * u;
+                        y = pos.getY() + bounds.minY;
+                        z = pos.getZ() + bounds.minZ + (bounds.maxZ - bounds.minZ) * v;
+                    }
+                    case UP -> {
+                        x = pos.getX() + bounds.minX + (bounds.maxX - bounds.minX) * u;
+                        y = pos.getY() + bounds.maxY;
+                        z = pos.getZ() + bounds.minZ + (bounds.maxZ - bounds.minZ) * v;
+                    }
+                    case NORTH -> {
+                        x = pos.getX() + bounds.minX + (bounds.maxX - bounds.minX) * u;
+                        y = pos.getY() + bounds.minY + (bounds.maxY - bounds.minY) * v;
+                        z = pos.getZ() + bounds.minZ;
+                    }
+                    case SOUTH -> {
+                        x = pos.getX() + bounds.minX + (bounds.maxX - bounds.minX) * u;
+                        y = pos.getY() + bounds.minY + (bounds.maxY - bounds.minY) * v;
+                        z = pos.getZ() + bounds.maxZ;
+                    }
+                }
+
+                float[] candidate = PlaceInfo.rotationTo(eye, x, y, z);
+                if (betterRotation(candidate, best, reference) && hitsFace(raycast(candidate), pos, face)) {
+                    best = candidate;
+                }
+            }
+        }
+
+        return best;
+    }
+
+    private static boolean hitsFace(BlockHitResult hit, BlockPos pos, Direction face) {
+        return hit != null && hit.getBlockPos().equals(pos) && hit.getDirection() == face;
+    }
+
+    private static Vec3 getFaceCenter(BlockPos pos, Direction face) {
+        return Vec3.atCenterOf(pos).add(face.getUnitVec3().scale(0.5D));
     }
 
     private boolean onAir() {
@@ -502,9 +677,33 @@ public final class Scaffold extends Module {
         return current;
     }
 
-    private boolean overEdge() {
-        BlockPos under = BlockPos.containing(mc.player.getX(), mc.player.getY() - 0.5D, mc.player.getZ());
-        return mc.level.getBlockState(under).isAir();
+    private Vec3 predictMovement() {
+        float strafe = inputAxis(mc.options.keyLeft.isDown(), mc.options.keyRight.isDown()) * 0.98F;
+        float forward = inputAxis(mc.options.keyUp.isDown(), mc.options.keyDown.isDown()) * 0.98F;
+
+        float magnitude = strafe * strafe + forward * forward;
+        if (magnitude < 1.0E-4F) return Vec3.ZERO;
+
+        float scale = allowedHorizontalDistance() / Math.max(Mth.sqrt(magnitude), 1.0F);
+        strafe *= scale;
+        forward *= scale;
+
+        float sin = Mth.sin(mc.player.getYRot() * ((float) Math.PI / 180.0F));
+        float cos = Mth.cos(mc.player.getYRot() * ((float) Math.PI / 180.0F));
+
+        return new Vec3(strafe * cos - forward * sin, 0.0D, forward * cos + strafe * sin);
+    }
+
+    private float allowedHorizontalDistance() {
+        BlockPos below = mc.player.getBlockPosBelowThatAffectsMyMovement();
+        float friction = mc.level.getBlockState(below).getBlock().getFriction();
+
+        return mc.player.getSpeed() * (0.21600002F / (friction * friction * friction));
+    }
+
+    private static float inputAxis(boolean positive, boolean negative) {
+        if (positive == negative) return 0.0F;
+        return positive ? 1.0F : -1.0F;
     }
 
     private void updateSneak() {
@@ -527,33 +726,6 @@ public final class Scaffold extends Module {
         }
 
         return y;
-    }
-
-    private Vec3 getVec3(BlockPos pos, Direction face) {
-        double x = pos.getX() + 0.5D;
-        double y = pos.getY() + 0.5D;
-        double z = pos.getZ() + 0.5D;
-
-        if (face != Direction.UP && face != Direction.DOWN) {
-            y += 0.08D;
-        } else {
-            x += randomOffset(0.3D);
-            z += randomOffset(0.3D);
-        }
-
-        if (face == Direction.WEST || face == Direction.EAST) {
-            z += randomOffset(0.3D);
-        }
-
-        if (face == Direction.SOUTH || face == Direction.NORTH) {
-            x += randomOffset(0.3D);
-        }
-
-        return new Vec3(x, y, z);
-    }
-
-    private double randomOffset(double range) {
-        return (this.random.nextDouble() * 2.0D - 1.0D) * range;
     }
 
     private int findBlockSlot() {
@@ -644,12 +816,11 @@ public final class Scaffold extends Module {
                     ? InteractionHand.MAIN_HAND : null;
         }
 
-        if (PacketOrderGuard.isDirty()) return null;
-
         int selected = mc.player.getInventory().getSelectedSlot();
         if (this.blockSlot == selected) {
             return InteractionHand.MAIN_HAND;
         }
+        if (PacketOrderGuard.isDirty()) return null;
 
         if (this.previousSlot < 0) {
             this.previousSlot = selected;
@@ -718,10 +889,7 @@ public final class Scaffold extends Module {
         this.strafeInput = event.getStrafe();
 
         float moveYaw = (float) Math.toDegrees(Math.atan2(-this.strafeInput, this.forwardInput));
-        float yaw = mc.player.getYRot() + moveYaw;
-
-        this.inputYaw = Mth.wrapDegrees(Math.round(yaw / 45.0F) * 45.0F);
-        this.rawInputYaw = Mth.wrapDegrees(Math.round(yaw));
+        this.rawInputYaw = Mth.wrapDegrees(Math.round(mc.player.getYRot() + moveYaw));
 
         if (this.mode.is("Telly") && mc.player.onGround() && !jumpKeyDown() && walking()) {
             event.setJumping(true);
@@ -773,7 +941,7 @@ public final class Scaffold extends Module {
     }
 
     private boolean jumpKeyDown() {
-        return keyDown(mc.options.keyJump);
+        return mc.options.keyJump.isDown();
     }
 
     private MovementCorrection correction() {
@@ -784,7 +952,4 @@ public final class Scaffold extends Module {
         };
     }
 
-    private static boolean keyDown(net.minecraft.client.KeyMapping mapping) {
-        return InputConstants.isKeyDown(mc.getWindow(), mapping.getDefaultKey().getValue());
-    }
 }

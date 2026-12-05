@@ -4,8 +4,12 @@ import cn.leader.Client;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.KeyEvent;
 import cn.leader.module.impl.client.ClientSetting;
+import cn.leader.module.impl.client.NetEaseMusic;
+import cn.leader.module.impl.combat.AutoProjectiles;
+import cn.leader.module.impl.combat.AutoWeapon;
 import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.combat.Velocity;
+import cn.leader.module.impl.misc.Disabler;
 import cn.leader.module.impl.misc.Timer;
 import cn.leader.module.impl.movement.FastWeb;
 import cn.leader.module.impl.movement.NoSlow;
@@ -37,6 +41,7 @@ public class ModuleManager implements IMinecraft {
         addModules(
                  new Sprint(),
                  new Timer(),
+                 new Disabler(),
                  new NoJumpDelay(),
                  new Velocity(),
                   new ClickGUI(),
@@ -50,10 +55,20 @@ public class ModuleManager implements IMinecraft {
                  new WaterMark(),
                  new Strafe(),
                  new WorldTweaks(),
+                 new RainEffects(),
+                 new MusicOverlay(),
+                 new Notifications(),
+                 new ColdMistWorld(),
+                 new ChestESP(),
+                 new TargetESP(),
+                 new WaterFilm(),
                  new KillAura(),
+                 new AutoWeapon(),
+                 new AutoProjectiles(),
                  new NoSlow(),
                  new Animation(),
                  new ClientSetting(),
+                 new NetEaseMusic(),
                  new ESP(),
                  new FastWeb(),
                  new Scaffold(),

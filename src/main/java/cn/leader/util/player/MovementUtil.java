@@ -3,6 +3,7 @@ package cn.leader.util.player;
 import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.util.IMinecraft;
 import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec2;
 import net.minecraft.world.phys.Vec3;
 
 public final class MovementUtil implements IMinecraft {
@@ -53,21 +54,23 @@ public final class MovementUtil implements IMinecraft {
     public static void fixMovement(MoveInputEvent event, float yaw) {
         if (mc.player == null) return;
 
-        float forward = event.getForward();
-        float strafe = event.getStrafe();
-
-        if (forward == 0.0F && strafe == 0.0F) return;
-
         float delta = Mth.wrapDegrees(mc.player.getYRot() - yaw);
-        float radians = delta * ((float) Math.PI / 180.0F);
-        float cos = Mth.cos(radians);
-        float sin = Mth.sin(radians);
+        Vec2 input = correctedInput(event.getForward(), event.getStrafe(), delta);
+        event.setStrafe(input.x);
+        event.setForward(input.y);
+    }
 
-        float rotatedStrafe = strafe * cos - forward * sin;
-        float rotatedForward = forward * cos + strafe * sin;
+    public static int correctedForward(float forward, float strafe, float yawDelta) {
+        return (int) Math.signum(correctedInput(forward, strafe, yawDelta).y);
+    }
 
-        event.setStrafe(Math.round(rotatedStrafe));
-        event.setForward(Math.round(rotatedForward));
+    private static Vec2 correctedInput(float forward, float strafe, float yawDelta) {
+        if (forward == 0.0F && strafe == 0.0F) return Vec2.ZERO;
+
+        // Snap the rotated angle as a whole to one of the eight keyboard directions.
+        double angle = Math.toDegrees(Math.atan2(strafe, forward)) - yawDelta;
+        double snapped = Math.round(angle / 45.0D) * (Math.PI / 4.0D);
+        return new Vec2(Math.round(Mth.sin(snapped)), Math.round(Mth.cos(snapped))).normalized();
     }
 
     public static Vec3 movementInputToVelocity(Vec3 movementInput, float speed, float yaw) {

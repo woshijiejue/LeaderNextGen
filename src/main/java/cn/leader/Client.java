@@ -6,12 +6,15 @@ import cn.leader.event.base.EventManager;
 import cn.leader.manager.RotationManager;
 import cn.leader.manager.TargetManager;
 import cn.leader.module.ModuleManager;
+import cn.leader.module.impl.visual.WaterFilm;
 import cn.leader.ui.clickgui.ClickGUIScreen;
 import cn.leader.ui.font.FontManager;
 import cn.leader.ui.skia.SkiaManager;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.Util;
 import cn.leader.util.render.DragonTheme;
+import cn.leader.util.render.WorldHighlights;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.ChatFormatting;
 import org.apache.logging.log4j.Logger;
 
@@ -49,6 +52,11 @@ public class Client implements IMinecraft {
         clickGUIScreen  = new ClickGUIScreen();
         skiaManager = new SkiaManager();
         fontManager  = new FontManager();
+        LevelRenderEvents.COLLECT_SUBMITS.register(WorldHighlights::submit);
+        LevelRenderEvents.BEFORE_TRANSLUCENT_TERRAIN.register(context -> {
+            var water = moduleManager.getModule(WaterFilm.class);
+            if (water != null && water.isEnabled()) water.render(context);
+        });
 
         logger.info("{} {} initialized (Minecraft {}, Fabric Loader {})", name, version, minecraftVersion, loaderVersion);
     }
@@ -62,7 +70,10 @@ public class Client implements IMinecraft {
     }
 
     public void shutdown() {
+        cn.leader.ui.music.CloudMusic.stop();
         configManager.saveAll();
+        WaterFilm waterFilm = moduleManager == null ? null : moduleManager.getModule(WaterFilm.class);
+        if (waterFilm != null) waterFilm.close();
         skiaManager.destroy();
         fontManager.destroy();
         DragonTheme.close();

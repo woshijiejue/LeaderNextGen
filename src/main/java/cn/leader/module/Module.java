@@ -1,6 +1,7 @@
 package cn.leader.module;
 
 import cn.leader.Client;
+import cn.leader.module.impl.visual.Notifications;
 import cn.leader.module.value.Value;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.animation.Easing;
@@ -26,7 +27,14 @@ public abstract class Module implements IMinecraft {
     }
 
     public void toggle() {
-        setEnabled(!isEnabled());
+        boolean requested = !isEnabled();
+        setEnabled(requested);
+        if (isEnabled() == requested && instance.getModuleManager() != null) {
+            var notifications = getModule(Notifications.class);
+            if (notifications != null && notifications.isEnabled() && notifications != this) {
+                notifications.showToggle(this);
+            }
+        }
     }
 
     public void setEnabled(boolean enabled) {

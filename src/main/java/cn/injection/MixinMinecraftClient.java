@@ -5,6 +5,9 @@ import cn.leader.event.impl.TickEvent;
 import cn.leader.event.impl.WorldEvent;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.Util;
+import cn.leader.module.impl.combat.KillAura;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import org.apache.logging.log4j.LogManager;
@@ -12,6 +15,7 @@ import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Minecraft.class)
@@ -52,4 +56,16 @@ public abstract class MixinMinecraftClient implements IMinecraft {
     private void setWorld(ClientLevel world, CallbackInfo ci) {
         Client.instance.getEventManager().call(new WorldEvent(world));
     }
+    @Redirect(method = "handleKeybinds", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;releaseUsingItem(Lnet/minecraft/world/entity/player/Player;)V"))
+    private void retainAutoBlock(MultiPlayerGameMode gameMode, Player player) {
+        KillAura aura = instance.getModuleManager().getModule(KillAura.class);
+        if (aura == null || !aura.controlsBlockInput()) gameMode.releaseUsingItem(player);
+    }
+
+    @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
+    private void avoidDuplicateAutoBlock(CallbackInfo ci) {
+        KillAura aura = instance.getModuleManager().getModule(KillAura.class);
+        if (aura != null && aura.shouldCancelUseInput()) ci.cancel();
+    }
+
 }

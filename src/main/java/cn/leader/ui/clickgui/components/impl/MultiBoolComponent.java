@@ -7,6 +7,7 @@ import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
+import cn.leader.util.render.TerrainTheme;
 import org.jetbrains.skija.Canvas;
 
 public final class MultiBoolComponent extends ValueComponent {
@@ -40,20 +41,23 @@ public final class MultiBoolComponent extends ValueComponent {
 
         float offset = HEADER_HEIGHT;
         if (expanded) {
+            boolean terrain = TerrainTheme.active();
+            int accent = terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0);
+            int inactive = terrain ? TerrainTheme.EDGE : 0xFF555560;
+            int tick = SkiaRender.alpha(terrain ? TerrainTheme.ACCENT_DARK : 0xFFFFFFFF, alpha);
             for (BoolValue value : multi.getValues()) {
                 float rowY = y + offset;
                 SkiaRender.roundRect(canvas, x + 3.0F, rowY + 1.0F, width - 6.0F, OPTION_HEIGHT - 2.0F,
                         3.0F, SkiaRender.alpha(0xFFFFFFFF, hovered(mouseX, mouseY, x, rowY, width, OPTION_HEIGHT) ? 0.04F * alpha : 0.015F * alpha));
                 float boxX = x + 7.0F;
                 float boxY = rowY + 4.0F;
-                int accent = PanelRenderer.accent(0);
                 SkiaRender.roundRect(canvas, boxX, boxY, 8.0F, 8.0F, 2.0F,
-                        SkiaRender.alpha(value.getValue() ? accent : 0xFF555560, alpha));
+                        SkiaRender.alpha(value.getValue() ? accent : inactive, alpha));
                 if (value.getValue()) {
                     SkiaRender.line(canvas, boxX + 2.0F, boxY + 4.0F, boxX + 3.5F, boxY + 5.5F, 1.0F,
-                            SkiaRender.alpha(0xFFFFFFFF, alpha));
+                            tick);
                     SkiaRender.line(canvas, boxX + 3.5F, boxY + 5.5F, boxX + 6.5F, boxY + 2.5F, 1.0F,
-                            SkiaRender.alpha(0xFFFFFFFF, alpha));
+                            tick);
                 }
                 font.drawStringCenteredY(canvas, value.getName(), x + 20.0F, rowY + OPTION_HEIGHT / 2.0F,
                         SkiaRender.alpha(value.getValue() ? 0xFFE9E9EF : 0xFF9A9AA6, alpha), false);

@@ -6,10 +6,12 @@ import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
+import cn.leader.util.render.TerrainTheme;
 import org.jetbrains.skija.Canvas;
 
 public final class BoolComponent extends ValueComponent {
     private static final float HEIGHT = 18.0F;
+    private static final float TERRAIN_HEIGHT = 16.0F;
 
     public BoolComponent(BoolValue value) {
         super(value);
@@ -17,33 +19,38 @@ public final class BoolComponent extends ValueComponent {
 
     @Override
     public float getHeight() {
-        return HEIGHT;
+        return TerrainTheme.active() ? TERRAIN_HEIGHT : HEIGHT;
     }
 
     @Override
     public float render(Canvas canvas, float mouseX, float mouseY, float x, float y, float width, float alpha) {
         BoolValue value = (BoolValue) getValue();
         boolean enabled = value.getValue();
-        if (hovered(mouseX, mouseY, x, y, width, HEIGHT)) {
-            SkiaRender.roundRect(canvas, x, y, width, HEIGHT, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
+        boolean terrain = TerrainTheme.active();
+        float height = terrain ? TERRAIN_HEIGHT : HEIGHT;
+        if (hovered(mouseX, mouseY, x, y, width, height)) {
+            SkiaRender.roundRect(canvas, x, y, width, height, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
         }
 
         SkiaFont font = Fonts.regular(7.5F);
-        float switchWidth = 20.0F;
+        float switchWidth = terrain ? 16.0F : 20.0F;
         float switchX = x + width - switchWidth - 5.0F;
         String labelText = trim(font, value.getName(), switchX - x - 14.0F);
-        font.drawStringCenteredY(canvas, labelText, x + 5.0F, y + HEIGHT / 2.0F,
-                SkiaRender.alpha(enabled ? 0xFFE9E9EF : 0xFFA8A8B3, alpha), Fonts.shadow());
+        font.drawStringCenteredY(canvas, labelText, x + 5.0F, y + height / 2.0F,
+                SkiaRender.alpha(terrain ? (enabled ? TerrainTheme.TEXT : TerrainTheme.MUTED)
+                        : (enabled ? 0xFFE9E9EF : 0xFFA8A8B3), alpha), Fonts.shadow());
 
-        float switchHeight = 10.0F;
-        float switchY = y + (HEIGHT - switchHeight) / 2.0F;
-        int accent = PanelRenderer.accent(0);
-        SkiaRender.roundRect(canvas, switchX, switchY, switchWidth, switchHeight, 5.0F,
-                SkiaRender.alpha(enabled ? accent : 0xFF555560, alpha * (enabled ? 0.9F : 0.65F)));
-        float knobRadius = 3.5F;
+        float switchHeight = terrain ? 7F : 10F;
+        float switchY = y + (height - switchHeight) / 2.0F;
+        int accent = terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0);
+        int inactive = terrain ? TerrainTheme.EDGE : 0xFF555560;
+        SkiaRender.roundRect(canvas, switchX, switchY, switchWidth, switchHeight, switchHeight / 2,
+                SkiaRender.alpha(enabled ? accent : inactive, alpha * (enabled ? 0.9F : 0.65F)));
+        float knobRadius = terrain ? 2.15F : 3.5F;
         float knobX = enabled ? switchX + switchWidth - knobRadius - 2.0F : switchX + knobRadius + 2.0F;
-        SkiaRender.circle(canvas, knobX, switchY + switchHeight / 2.0F, knobRadius, SkiaRender.alpha(0xFFFFFFFF, alpha));
-        return lastHeight = HEIGHT;
+        SkiaRender.circle(canvas, knobX, switchY + switchHeight / 2.0F, knobRadius,
+                SkiaRender.alpha(terrain && enabled ? TerrainTheme.ACCENT_DARK : 0xFFFFFFFF, alpha));
+        return lastHeight = height;
     }
 
     private static String trim(SkiaFont font, String text, float maxWidth) {
@@ -57,7 +64,7 @@ public final class BoolComponent extends ValueComponent {
 
     @Override
     public void mouseClicked(float mouseX, float mouseY, int button, float x, float y, float width) {
-        if (button == 0 && hovered(mouseX, mouseY, x, y, width, HEIGHT)) {
+        if (button == 0 && hovered(mouseX, mouseY, x, y, width, getHeight())) {
             ((BoolValue) getValue()).toggle();
         }
     }

@@ -13,9 +13,12 @@ public final class PanelRenderer implements IMinecraft {
     }
 
     public static int background(float alpha) {
+        return SkiaRender.alpha(0xFF101014, backgroundOpacity() * alpha);
+    }
+
+    private static float backgroundOpacity() {
         HUD hud = instance.getModuleManager().getModule(HUD.class);
-        float base = hud == null ? 0.55F : hud.backgroundAlpha.getValue();
-        return SkiaRender.alpha(0xFF101014, base * alpha);
+        return hud == null ? 0.55F : hud.backgroundAlpha.getValue();
     }
 
     public static void panel(Canvas canvas, float x, float y, float width, float height) {
@@ -33,7 +36,6 @@ public final class PanelRenderer implements IMinecraft {
     public static void panel(Canvas canvas, float x, float y, float width, float height, float radius,
                              float alpha, int glowColor, boolean postProcessing) {
         if (width <= 0 || height <= 0 || alpha <= 0.01F) return;
-
         PostProcessing post = instance.getModuleManager().getModule(PostProcessing.class);
         boolean effects = postProcessing && post != null && post.isEnabled();
         boolean blur = effects && post.blurActive() && instance.getSkiaManager().backdrop().isReady();
@@ -62,6 +64,15 @@ public final class PanelRenderer implements IMinecraft {
         SkiaRender.roundRect(canvas, x, y, width, height, radius, background(alpha));
         SkiaRender.roundRectOutline(canvas, x + 0.25F, y + 0.25F, width - 0.5F, height - 0.5F, radius, 0.5F,
                 SkiaRender.alpha(0xFFFFFFFF, 0.06F * alpha));
+    }
+
+    public static void terrainPanel(Canvas canvas, float x, float y, float width, float height, float alpha) {
+        float opacity = backgroundOpacity() * alpha;
+        if (width <= 0.5F || height <= 0.5F || opacity <= 0.01F) return;
+        float radius = Math.min(2F, radius());
+        SkiaRender.roundRect(canvas, x, y, width, height, radius, SkiaRender.alpha(TerrainTheme.SHADE, opacity));
+        SkiaRender.roundRectOutline(canvas, x + 0.25F, y + 0.25F, width - 0.5F, height - 0.5F, radius, 0.5F,
+                SkiaRender.alpha(TerrainTheme.RULE, opacity));
     }
 
     public static int accent(int index) {

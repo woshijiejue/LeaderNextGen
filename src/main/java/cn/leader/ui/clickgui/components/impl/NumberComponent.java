@@ -6,10 +6,12 @@ import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
+import cn.leader.util.render.TerrainTheme;
 import org.jetbrains.skija.Canvas;
 
 public final class NumberComponent extends ValueComponent {
     private static final float HEIGHT = 25.0F;
+    private static final float TERRAIN_HEIGHT = 22.0F;
     private boolean dragging;
 
     public NumberComponent(NumberValue value) {
@@ -18,41 +20,51 @@ public final class NumberComponent extends ValueComponent {
 
     @Override
     public float getHeight() {
-        return HEIGHT;
+        return TerrainTheme.active() ? TERRAIN_HEIGHT : HEIGHT;
+    }
+
+    @Override
+    public boolean isDragging() {
+        return dragging;
     }
 
     @Override
     public float render(Canvas canvas, float mouseX, float mouseY, float x, float y, float width, float alpha) {
         NumberValue value = (NumberValue) getValue();
         if (dragging) updateValue(value, mouseX, x, width);
+        boolean terrain = TerrainTheme.active();
+        float height = terrain ? TERRAIN_HEIGHT : HEIGHT;
 
-        if (hovered(mouseX, mouseY, x, y, width, HEIGHT)) {
-            SkiaRender.roundRect(canvas, x, y, width, HEIGHT, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
+        if (hovered(mouseX, mouseY, x, y, width, height)) {
+            SkiaRender.roundRect(canvas, x, y, width, height, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
         }
         SkiaFont label = Fonts.regular(8.0F);
-        SkiaFont number = Fonts.number(8.0F);
+        SkiaFont number = terrain ? TerrainTheme.mono(8F) : Fonts.number(8.0F);
         String text = format(value.getValue());
         float valueX = x + width - 5.0F - number.getStringWidth(text);
         String labelText = trim(label, value.getName(), valueX - (x + 13.0F));
         label.drawStringCenteredY(canvas, labelText, x + 5.0F, y + 8.0F,
-                SkiaRender.alpha(0xFFC8C8D0, alpha), false);
+                SkiaRender.alpha(terrain ? TerrainTheme.MUTED : 0xFFC8C8D0, alpha), false);
         number.drawStringCenteredY(canvas, text, valueX, y + 8.0F,
-                SkiaRender.alpha(0xFFF2F2F5, alpha), false);
+                SkiaRender.alpha(terrain ? TerrainTheme.TEXT : 0xFFF2F2F5, alpha), false);
 
         float barX = x + 5.0F;
-        float barY = y + 18.0F;
+        float barY = y + (terrain ? 16F : 18F);
+        float barHeight = terrain ? 2F : 3F;
+        float barRadius = barHeight / 2;
         float barWidth = Math.max(0.0F, width - 10.0F);
         float range = value.getMax() - value.getMin();
         float ratio = range <= 0.0F ? 0.0F : (value.getValue() - value.getMin()) / range;
         ratio = Math.max(0.0F, Math.min(1.0F, ratio));
-        SkiaRender.roundRect(canvas, barX, barY, barWidth, 3.0F, 1.5F, SkiaRender.alpha(0xFF41414B, alpha));
+        SkiaRender.roundRect(canvas, barX, barY, barWidth, barHeight, barRadius,
+                SkiaRender.alpha(terrain ? TerrainTheme.EDGE : 0xFF41414B, alpha));
         if (ratio > 0.0F) {
-            SkiaRender.roundRect(canvas, barX, barY, Math.max(3.0F, barWidth * ratio), 3.0F, 1.5F,
-                    SkiaRender.alpha(PanelRenderer.accent(0), alpha));
+            SkiaRender.roundRect(canvas, barX, barY, Math.max(barHeight, barWidth * ratio), barHeight, barRadius,
+                    SkiaRender.alpha(terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0), alpha));
         }
-        SkiaRender.circle(canvas, barX + barWidth * ratio, barY + 1.5F, 3.0F,
+        SkiaRender.circle(canvas, barX + barWidth * ratio, barY + barRadius, terrain ? 2.2F : 3F,
                 SkiaRender.alpha(0xFFFFFFFF, alpha));
-        return lastHeight = HEIGHT;
+        return lastHeight = height;
     }
 
     private static String format(float value) {
@@ -80,7 +92,7 @@ public final class NumberComponent extends ValueComponent {
 
     @Override
     public void mouseClicked(float mouseX, float mouseY, int button, float x, float y, float width) {
-        if (button == 0 && hovered(mouseX, mouseY, x, y, width, HEIGHT)) {
+        if (button == 0 && hovered(mouseX, mouseY, x, y, width, getHeight())) {
             dragging = true;
             updateValue((NumberValue) getValue(), mouseX, x, width);
         }

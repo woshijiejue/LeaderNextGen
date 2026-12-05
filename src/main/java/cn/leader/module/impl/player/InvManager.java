@@ -2,7 +2,6 @@ package cn.leader.module.impl.player;
 
 import cn.leader.event.base.annotation.EventPriority;
 import cn.leader.event.base.annotation.EventTarget;
-import cn.leader.event.impl.PacketEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
@@ -19,9 +18,9 @@ import cn.leader.util.player.ItemUtils;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
-import net.minecraft.network.protocol.game.*;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.enchantment.Enchantments;
 
@@ -36,14 +35,21 @@ public final class InvManager extends Module {
 
     private final ModeValue mode = new ModeValue("Mode", "Silent", "Silent", "Inventory");
     private final BoolValue pauseOnEat = new BoolValue("Pause On Eat", true);
-    private final BoolValue pauseOnKillAura = new BoolValue("Pause On KillAura", true);
-    private final BoolValue pauseOnScaffold = new BoolValue("Pause On Scaffold", true);
+    private final BoolValue pauseOnKillAura = new BoolValue("Pause On KillAura", true,
+            () -> this.mode.is("Inventory"));
+    private final BoolValue pauseOnScaffold = new BoolValue("Pause On Scaffold", true,
+            () -> this.mode.is("Inventory"));
     private final BoolValue pauseOnMove = new BoolValue("Pause On Move", true);
     private final BoolValue stopSprinting = new BoolValue("Stop Sprinting", true,
             () -> this.mode.is("Silent"));
 
     private final NumberValue minDelay = new NumberValue("Min Delay", 95, 0, 1000, 50);
     private final NumberValue maxDelay = new NumberValue("Max Delay", 135, 0, 1000, 50);
+    private final NumberValue sortInterval = new NumberValue("Sort Interval (Ticks)", 2, 2, 40, 1,
+            () -> this.mode.is("Silent"));
+    private final BoolValue autoClose = new BoolValue("Auto Close", true, () -> this.mode.is("Inventory"));
+    private final NumberValue closeDelay = new NumberValue("Close Delay", 100, 0, 1000, 1,
+            () -> this.mode.is("Inventory") && this.autoClose.getValue());
 
     private final ModeValue offhandItem = new ModeValue("Offhand Item", "None",
             "None", "Golden Apple", "Projectile", "Fishing Rod", "Block");
@@ -114,22 +120,30 @@ public final class InvManager extends Module {
             () -> this.switchRod.getValue() && !this.offhandItem.is("Fishing Rod"));
 
     private final TimerUtil timer = new TimerUtil();
+    private final TimerUtil closeTimer = new TimerUtil();
     private final Random random = new Random();
 
     private int noMoveTicks;
     private int stillTicks;
-    private boolean clickOffHand;
-    private boolean inventoryOpen;
+    private OffhandRefill offhandRefill;
     private boolean wasSprinting;
     private boolean actionConsumed;
     private int delayMs;
+    private boolean wasInstant;
     private ActionState actionState = ActionState.IDLE;
+    private InventoryScreen inventoryScreen;
+    private boolean instantExecuted;
+    private InventoryMenu lastObservedSilentMenu;
+    private InventoryMenu silentActionMenu;
+    private int lastSilentActionTick;
 
     private enum ActionState {
         IDLE,
         WAITING_FOR_SPRINT_STOP,
-        READY_TO_EXECUTE,
-        WAITING_FOR_INVENTORY_CLOSE
+        READY_TO_EXECUTE
+    }
+
+    private record OffhandRefill(InventoryMenu menu, int source, ItemStack item, boolean needsMerge) {
     }
 
     public InvManager() {
@@ -140,67 +154,39 @@ public final class InvManager extends Module {
 
     @Override
     public void onEnable() {
-        this.clickOffHand = false;
-        this.inventoryOpen = false;
+        this.offhandRefill = null;
+        this.wasSprinting = false;
         this.actionState = ActionState.IDLE;
         this.actionConsumed = false;
         this.stillTicks = 0;
+        this.inventoryScreen = null;
+        this.instantExecuted = false;
+        this.lastObservedSilentMenu = null;
+        this.silentActionMenu = null;
+        this.wasInstant = isInstant();
         this.delayMs = randomDelay();
         this.timer.reset();
     }
 
     @Override
     public void onDisable() {
-        boolean closePending = this.inventoryOpen && this.mode.is("Silent")
-                && mc.getConnection() != null && mc.player != null;
-
-        this.clickOffHand = false;
-        this.inventoryOpen = false;
+        this.offhandRefill = null;
+        this.inventoryScreen = null;
+        this.lastObservedSilentMenu = null;
+        this.silentActionMenu = null;
         this.actionState = ActionState.IDLE;
         this.actionConsumed = false;
         this.delayMs = 0;
-
-        if (closePending) {
-            mc.getConnection().send(new ServerboundContainerClosePacket(mc.player.inventoryMenu.containerId));
-        }
     }
 
     @EventTarget
-    public void onPacket(PacketEvent event) {
-        if (mc.player == null) return;
-        if (event.getType() != PacketEvent.Type.Send) return;
-
-        if (event.getPacket() instanceof ServerboundContainerClosePacket) {
-            this.inventoryOpen = false;
-            if (this.actionState == ActionState.WAITING_FOR_INVENTORY_CLOSE) {
-                this.actionState = ActionState.IDLE;
-            }
-            return;
-        }
-
-        if (!this.inventoryOpen || !this.mode.is("Silent")) return;
-
-        if (event.getPacket() instanceof ServerboundMovePlayerPacket
-                || event.getPacket() instanceof ServerboundUseItemOnPacket
-                || event.getPacket() instanceof ServerboundUseItemPacket
-                || event.getPacket() instanceof ServerboundInteractPacket
-                || event.getPacket() instanceof ServerboundAttackPacket
-                || event.getPacket() instanceof ServerboundPlayerActionPacket) {
-            this.inventoryOpen = false;
-
-            if (mc.getConnection() != null) {
-                mc.getConnection().send(new ServerboundContainerClosePacket(mc.player.inventoryMenu.containerId));
-            }
-        }
-    }
-
-    @EventTarget
-    @EventPriority(1)
+    @EventPriority(11)
     public void onSprintTick(UpdateEvent event) {
         if (mc.player == null) return;
 
         if (stopSprinting.getValue() && this.mode.is("Silent")
-                && this.actionState == ActionState.WAITING_FOR_SPRINT_STOP) {
+                && this.actionState == ActionState.WAITING_FOR_SPRINT_STOP
+                && hasPlayerInventoryContext(mc.gui.screen()) && !shouldPauseForModules()) {
             mc.player.setSprinting(false);
             if (!this.wasSprinting) {
                 this.actionState = ActionState.READY_TO_EXECUTE;
@@ -211,12 +197,37 @@ public final class InvManager extends Module {
     }
 
     @EventTarget
+    @EventPriority(12)
     public void onUpdate(UpdateEvent event) {
-        if (mc.player == null || mc.level == null) return;
+        Screen screen = mc.gui.screen();
+        boolean instant = isInstant();
+        boolean instantChanged = instant != this.wasInstant;
+        updateDelay(instant);
+        boolean inventoryOnly = this.mode.is("Inventory");
+        boolean oncePerScreen = instant && inventoryOnly;
+        InventoryScreen inventory = inventoryOnly && screen instanceof InventoryScreen opened ? opened : null;
+        boolean newInventory = inventory != this.inventoryScreen;
+        if (newInventory) {
+            this.inventoryScreen = inventory;
+            this.closeTimer.reset();
+        }
+        if (newInventory || instantChanged) this.instantExecuted = false;
+
+        if (mc.player == null || mc.level == null || mc.gameMode == null) {
+            this.offhandRefill = null;
+            this.lastObservedSilentMenu = null;
+            this.silentActionMenu = null;
+            return;
+        }
 
         this.actionConsumed = false;
+        InventoryMenu playerMenu = mc.player.inventoryMenu;
+        boolean ownMenu = hasPlayerInventoryContext(screen);
+        InventoryMenu previousSilentMenu = this.lastObservedSilentMenu;
+        this.lastObservedSilentMenu = !inventoryOnly && ownMenu ? playerMenu : null;
+        if (!ownMenu && !inventoryOnly) this.offhandRefill = null;
 
-        if (InventoryUtils.shouldNotWork()) {
+        if (mc.player.isCreative() || mc.player.isSpectator() || InventoryUtils.shouldNotWork()) {
             cancelPendingAction();
             return;
         }
@@ -237,49 +248,59 @@ public final class InvManager extends Module {
             cancelPendingAction();
             return;
         }
-        if (this.pauseOnKillAura.getValue() && killAuraBusy()) {
+        if (shouldPauseForModules()) {
             cancelPendingAction();
             return;
         }
-        if (this.pauseOnScaffold.getValue() && scaffoldEnabled()) {
-            cancelPendingAction();
-            return;
-        }
-        if (chestStealerWorking()) {
-            this.clickOffHand = false;
+        if (!oncePerScreen && chestStealerWorking()) {
             cancelPendingAction();
             return;
         }
 
-        Screen screen = mc.gui.screen();
-
-        if (this.mode.is("Inventory")) {
-            if (!(screen instanceof InventoryScreen)) {
-                this.clickOffHand = false;
-                cancelPendingAction();
-                return;
-            }
-        }
-
-        if (screen instanceof AbstractContainerScreen<?> container
-                && container.getMenu().containerId != mc.player.inventoryMenu.containerId) {
+        if (inventoryOnly && inventory == null) {
             cancelPendingAction();
             return;
         }
+
+        if (!ownMenu || (!inventoryOnly && previousSilentMenu != playerMenu)) {
+            cancelPendingAction();
+            return;
+        }
+
+        if (oncePerScreen && (newInventory || instantChanged)) return;
+        if (oncePerScreen && this.instantExecuted) {
+            closeInventoryWhenReady(inventory, playerMenu);
+            return;
+        }
+        // Check between updates so related clicks can finish in the same instant batch.
+        if (!inventoryOnly && this.silentActionMenu == playerMenu) {
+            int elapsed = mc.player.tickCount - this.lastSilentActionTick;
+            if (elapsed >= 0 && elapsed < this.sortInterval.getValue().intValue()) return;
+        }
+        boolean readyToSort = canExecuteInventoryAction();
+        if (instant && !readyToSort) return;
+        if (!finishOffhandRefill(playerMenu) || !playerMenu.getCarried().isEmpty()) return;
 
         if (this.autoArmor.getValue()) {
             handleArmor();
         }
 
-        if (this.clickOffHand && canExecuteInventoryAction()) {
-            if (click(45)) {
-                this.clickOffHand = false;
-            }
-        }
-
         handleOffhand();
-        handleSwitches();
-        handleThrow();
+        if (!playerMenu.getCarried().isEmpty()) return;
+        handleSwitches(instant);
+        handleThrow(instant);
+        if (oncePerScreen) this.instantExecuted = true;
+        if (inventory != null && (oncePerScreen || (readyToSort && !this.actionConsumed))) {
+            closeInventoryWhenReady(inventory, playerMenu);
+        }
+    }
+
+    private void closeInventoryWhenReady(InventoryScreen inventory, InventoryMenu menu) {
+        if (this.autoClose.getValue() && this.closeTimer.finished(this.closeDelay.getValue().longValue())
+                && this.offhandRefill == null && menu.getCarried().isEmpty()
+                && mc.gui.screen() == inventory && hasPlayerInventoryContext(inventory)) {
+            mc.player.closeContainer();
+        }
     }
 
     private void handleArmor() {
@@ -324,19 +345,14 @@ public final class InvManager extends Module {
             int gapSlot = findItemSlot(Items.GOLDEN_APPLE);
 
             if (item == Items.ENCHANTED_GOLDEN_APPLE) {
-                if (offHand.getCount() < offHand.getMaxStackSize() && egapSlot != -1 && canExecuteInventoryAction()) {
-                    if (click(containerSlot(egapSlot))) {
-                        this.clickOffHand = true;
-                    }
+                if (offHand.getCount() < offHand.getMaxStackSize() && canExecuteInventoryAction()) {
+                    refillOffhand(offHand);
                 }
             } else if (item == Items.GOLDEN_APPLE) {
                 if (egapSlot != -1) {
                     if (canExecuteInventoryAction()) swapOffHand(egapSlot);
-                } else if (offHand.getCount() < offHand.getMaxStackSize() && gapSlot != -1
-                        && canExecuteInventoryAction()) {
-                    if (click(containerSlot(gapSlot))) {
-                        this.clickOffHand = true;
-                    }
+                } else if (offHand.getCount() < offHand.getMaxStackSize() && canExecuteInventoryAction()) {
+                    refillOffhand(offHand);
                 }
             } else if (egapSlot != -1) {
                 if (canExecuteInventoryAction()) swapOffHand(egapSlot);
@@ -378,7 +394,52 @@ public final class InvManager extends Module {
         }
     }
 
-    private void handleSwitches() {
+    private void refillOffhand(ItemStack offhand) {
+        for (int inventorySlot = 0; inventorySlot < 36; inventorySlot++) {
+            if (!ItemStack.isSameItemSameComponents(offhand, inv(inventorySlot))) continue;
+
+            int source = containerSlot(inventorySlot);
+            if (!click(source)) return;
+            InventoryMenu menu = mc.player.inventoryMenu;
+            ItemStack carried = menu.getCarried();
+            if (!carried.isEmpty()) {
+                this.offhandRefill = new OffhandRefill(menu, source, carried.copy(), true);
+                finishOffhandRefill(menu);
+            }
+            return;
+        }
+    }
+
+    private boolean finishOffhandRefill(InventoryMenu menu) {
+        OffhandRefill refill = this.offhandRefill;
+        if (refill == null) return true;
+        ItemStack carried = menu.getCarried();
+        if (refill.menu() != menu || carried.isEmpty() || !ItemStack.isSameItemSameComponents(carried, refill.item())) {
+            this.offhandRefill = null;
+            return carried.isEmpty();
+        }
+
+        if (refill.needsMerge()) {
+            ItemStack offhand = mc.player.getOffhandItem();
+            if (ItemStack.isSameItemSameComponents(carried, offhand)
+                    && offhand.getCount() < offhand.getMaxStackSize()
+                    && (!canExecuteInventoryAction() || !click(45))) return false;
+            this.offhandRefill = new OffhandRefill(menu, refill.source(), refill.item(), false);
+            carried = menu.getCarried();
+        }
+
+        if (!carried.isEmpty()) {
+            ItemStack source = menu.getSlot(refill.source()).getItem();
+            if (!source.isEmpty() && (!ItemStack.isSameItemSameComponents(carried, source)
+                    || source.getCount() + carried.getCount() > source.getMaxStackSize())) return false;
+            if (!canExecuteInventoryAction() || !click(refill.source()) || !menu.getCarried().isEmpty()) return false;
+        }
+
+        this.offhandRefill = null;
+        return true;
+    }
+
+    private void handleSwitches(boolean instant) {
         if (this.switchGoldenApple.getValue() && !this.offhandItem.is("Golden Apple")) {
             int target = this.goldenAppleSlot.getValue().intValue() - 1;
             int egapSlot = findItemSlot(Items.ENCHANTED_GOLDEN_APPLE);
@@ -404,8 +465,8 @@ public final class InvManager extends Module {
                     && !this.offhandItem.is("Block")) {
                 swapItemTo(target, best);
             }
-            if (InventoryUtils.getBlockCountInInventory() > this.maxBlockSize.getValue().intValue()) {
-                throwItem(InventoryUtils.getWorstBlock());
+            while (InventoryUtils.getBlockCountInInventory() > this.maxBlockSize.getValue().intValue()) {
+                if (!throwItem(InventoryUtils.getWorstBlock()) || !instant) break;
             }
         }
 
@@ -500,8 +561,8 @@ public final class InvManager extends Module {
             if (best != null && best != current && (bestScore > currentScore || !bowSlot)) {
                 swapItemTo(target, best);
             }
-            if (InventoryUtils.getItemCount(Items.ARROW) > this.maxArrowSize.getValue().intValue()) {
-                throwItem(worstArrow());
+            while (InventoryUtils.getItemCount(Items.ARROW) > this.maxArrowSize.getValue().intValue()) {
+                if (!throwItem(worstArrow()) || !instant) break;
             }
         }
 
@@ -516,9 +577,9 @@ public final class InvManager extends Module {
         }
 
         if (this.keepProjectile.getValue()) {
-            int projectiles = InventoryUtils.getItemCount(Items.EGG) + InventoryUtils.getItemCount(Items.SNOWBALL);
-            if (projectiles > this.maxProjectileSize.getValue().intValue()) {
-                throwItem(InventoryUtils.getWorstThrowable());
+            while (InventoryUtils.getItemCount(Items.EGG) + InventoryUtils.getItemCount(Items.SNOWBALL)
+                    > this.maxProjectileSize.getValue().intValue()) {
+                if (!throwItem(InventoryUtils.getWorstThrowable()) || !instant) break;
             }
 
             if (this.switchProjectile.getValue() && !this.offhandItem.is("Projectile")) {
@@ -532,7 +593,7 @@ public final class InvManager extends Module {
         }
     }
 
-    private void handleThrow() {
+    private void handleThrow(boolean instant) {
         if (!this.throwItems.getValue()) return;
 
         List<Integer> slots = new ArrayList<>();
@@ -546,7 +607,7 @@ public final class InvManager extends Module {
             if (stack.isEmpty() || isItemUseful(stack)) continue;
             if (!canExecuteInventoryAction()) continue;
 
-            if (throwItem(stack)) return;
+            if (throwItem(stack) && !instant) return;
         }
     }
 
@@ -627,7 +688,7 @@ public final class InvManager extends Module {
         int slot = findStackSlot(stack);
         if (slot == -1) return false;
 
-        return dropAll(containerSlot(slot));
+        return dropAll(containerSlot(slot)) && inv(slot).isEmpty();
     }
 
     private void swapItemTypeTo(int target, Item item) {
@@ -721,7 +782,27 @@ public final class InvManager extends Module {
         swap(containerSlot(bestSlot), target);
     }
 
+    private static boolean hasPlayerInventoryContext(Screen screen) {
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return false;
+        InventoryMenu menu = mc.player.inventoryMenu;
+        return mc.player.containerMenu == menu
+                && (!(screen instanceof AbstractContainerScreen<?> container) || container.getMenu() == menu);
+    }
+
     private boolean prepareInventoryAction() {
+        Screen screen = mc.gui.screen();
+        if (!hasPlayerInventoryContext(screen) || (this.mode.is("Inventory") && !(screen instanceof InventoryScreen))) {
+            if (this.mode.is("Silent")) {
+                this.lastObservedSilentMenu = null;
+                this.offhandRefill = null;
+            }
+            cancelPendingAction();
+            return false;
+        }
+        if (shouldPauseForModules()) {
+            cancelPendingAction();
+            return false;
+        }
         if (!(this.mode.is("Silent") && this.stopSprinting.getValue())) {
             if (this.actionState == ActionState.WAITING_FOR_SPRINT_STOP) {
                 this.actionState = ActionState.IDLE;
@@ -729,7 +810,7 @@ public final class InvManager extends Module {
             return true;
         }
         if (this.actionState == ActionState.WAITING_FOR_SPRINT_STOP) return false;
-        if (this.actionState == ActionState.READY_TO_EXECUTE) return true;
+        if (this.actionState == ActionState.READY_TO_EXECUTE && !mc.player.isSprinting()) return true;
 
         if (mc.player.isSprinting() || this.wasSprinting) {
             this.actionState = ActionState.WAITING_FOR_SPRINT_STOP;
@@ -741,20 +822,27 @@ public final class InvManager extends Module {
     }
 
     private void completeInventoryAction() {
+        if (this.mode.is("Silent")) {
+            this.silentActionMenu = mc.player.inventoryMenu;
+            this.lastSilentActionTick = mc.player.tickCount;
+        } else {
+            this.closeTimer.reset();
+        }
+        if (isInstant()) {
+            this.actionState = ActionState.IDLE;
+            return;
+        }
         this.timer.reset();
         this.delayMs = randomDelay();
-        this.inventoryOpen = true;
         this.actionConsumed = true;
-        this.actionState = this.mode.is("Silent")
-                ? ActionState.WAITING_FOR_INVENTORY_CLOSE
-                : ActionState.IDLE;
+        this.actionState = ActionState.IDLE;
     }
 
     private boolean canExecuteInventoryAction() {
         if (this.actionConsumed) return false;
         if (this.pauseOnMove.getValue() && this.stillTicks < 2) return false;
 
-        return this.timer.hasTimeElapsed(this.delayMs);
+        return isInstant() || this.timer.hasTimeElapsed(this.delayMs);
     }
 
     /**
@@ -770,9 +858,7 @@ public final class InvManager extends Module {
     }
 
     private void cancelPendingAction() {
-        if (this.actionState != ActionState.IDLE && this.actionState != ActionState.WAITING_FOR_INVENTORY_CLOSE) {
-            this.actionState = ActionState.IDLE;
-        }
+        this.actionState = ActionState.IDLE;
     }
 
     private boolean click(int slot) {
@@ -805,6 +891,18 @@ public final class InvManager extends Module {
         ClickSlotUtils.dropAll(slot);
         completeInventoryAction();
         return true;
+    }
+
+    private boolean isInstant() {
+        return this.minDelay.getValue() == 0.0F && this.maxDelay.getValue() == 0.0F;
+    }
+
+    private void updateDelay(boolean instant) {
+        if (this.wasInstant && !instant) {
+            this.delayMs = randomDelay();
+            this.timer.reset();
+        }
+        this.wasInstant = instant;
     }
 
     private int randomDelay() {
@@ -898,11 +996,18 @@ public final class InvManager extends Module {
         return mc.player.isUsingItem() && ItemUtils.isConsumable(mc.player.getUseItem());
     }
 
-    private static boolean killAuraBusy() {
+    private boolean shouldPauseForModules() {
+        boolean silent = this.mode.is("Silent");
+        return ((silent || this.pauseOnKillAura.getValue()) && killAuraBusy(silent))
+                || ((silent || this.pauseOnScaffold.getValue()) && scaffoldEnabled());
+    }
+
+    private static boolean killAuraBusy(boolean includeDefense) {
         if (instance == null || instance.getModuleManager() == null) return false;
 
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
-        return aura != null && aura.isEnabled() && aura.getTarget() != null;
+        return aura != null && aura.isEnabled() && (aura.getTarget() != null
+                || (includeDefense && (aura.getAimRotation() != null || aura.requiresBlockSlowdown())));
     }
 
     private static boolean scaffoldEnabled() {

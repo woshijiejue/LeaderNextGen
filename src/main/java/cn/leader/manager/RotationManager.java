@@ -4,9 +4,13 @@ import cn.leader.event.base.annotation.EventPriority;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.*;
 import cn.leader.manager.movement.MovementCorrection;
+import cn.leader.manager.rotation.Priority;
+import cn.leader.manager.rotation.SmoothMode;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.player.MovementUtil;
 import net.minecraft.util.Mth;
+
+import java.util.Random;
 
 public class RotationManager implements IMinecraft {
 
@@ -21,8 +25,12 @@ public class RotationManager implements IMinecraft {
 
     private static MovementCorrection correctMovement = MovementCorrection.None;
     private static float rotationSpeed = INSTANT;
+    private static SmoothMode smoothMode = SmoothMode.LINEAR;
+    private static Priority priority = Priority.MEDIUM;
     private static int requestTicks;
     private static Object owner;
+
+    private static final Random DOT_RANDOM = new Random();
 
     private static float sentYaw;
     private static boolean sentYawReady;
@@ -64,12 +72,20 @@ public class RotationManager implements IMinecraft {
     }
 
     public void request(Object requester, float[] rotations, float speedPerTick, MovementCorrection correction) {
+        request(requester, rotations, speedPerTick, correction, SmoothMode.LINEAR, Priority.MEDIUM);
+    }
+
+    public void request(Object requester, float[] rotations, float speedPerTick, MovementCorrection correction,
+                        SmoothMode mode, Priority level) {
         if (rotations == null) return;
+        if (requestTicks > 0 && level.ordinal() < priority.ordinal()) return;
 
         owner = requester;
         targetRotations = new float[]{Mth.wrapDegrees(rotations[0]), Mth.clamp(rotations[1], -90.0F, 90.0F)};
         rotationSpeed = speedPerTick <= 0.0F ? INSTANT : Math.min(speedPerTick, INSTANT);
         correctMovement = correction;
+        smoothMode = mode == null ? SmoothMode.LINEAR : mode;
+        priority = level == null ? Priority.MEDIUM : level;
         requestTicks = 2;
     }
 
@@ -77,10 +93,19 @@ public class RotationManager implements IMinecraft {
         request(requester, rotations, INSTANT, correction);
     }
 
+    public boolean refineInstantRequest(Object requester, float yaw, float pitch) {
+        if (requester == null || owner != requester || !isActive() || !isInstant()) return false;
+        targetRotations = new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90F, 90F)};
+        currentRotations = targetRotations;
+        return true;
+    }
+
     public void clearRequest() {
         requestTicks = 0;
         owner = null;
         correctMovement = MovementCorrection.None;
+        smoothMode = SmoothMode.LINEAR;
+        priority = Priority.MEDIUM;
     }
 
     public void clearRequest(Object requester) {
@@ -95,6 +120,10 @@ public class RotationManager implements IMinecraft {
 
     public boolean isActive() {
         return requestTicks > 0 && mc.player != null;
+    }
+
+    public float getMovementYaw(float yaw) {
+        return isActive() && correctMovement != MovementCorrection.None ? currentRotations[0] : yaw;
     }
 
     public boolean isInstant() {
@@ -113,7 +142,7 @@ public class RotationManager implements IMinecraft {
         float[] previous = currentRotations;
 
         if (requestTicks > 0) {
-            currentRotations = step(currentRotations, targetRotations, rotationSpeed);
+            currentRotations = step(currentRotations, targetRotations, rotationSpeed, smoothMode);
         } else {
             currentRotations = new float[]{mc.player.getYRot(), mc.player.getXRot()};
             correctMovement = MovementCorrection.None;
@@ -123,7 +152,11 @@ public class RotationManager implements IMinecraft {
         requestTicks = Math.max(0, requestTicks - 1);
     }
 
-    private static float[] step(float[] from, float[] to, float maxStep) {
+    private static float[] step(float[] from, float[] to, float maxStep, SmoothMode mode) {
+        if (mode == SmoothMode.ADVANCED) {
+            return stepDots(from, to, maxStep);
+        }
+
         if (maxStep >= INSTANT) {
             return new float[]{Mth.wrapDegrees(to[0]), to[1]};
         }
@@ -135,6 +168,41 @@ public class RotationManager implements IMinecraft {
         float pitch = from[1] + Mth.clamp(pitchDelta, -maxStep, maxStep);
 
         return new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90.0F, 90.0F)};
+    }
+
+    /**
+     * Advance in whole mouse dots. The look direction is not a free floating pair of floats, it is a
+     * whole number of dots away from the previous direction, so every delta we send stays on the grid
+     * the player's own sensitivity produces. Large corrections occasionally undershoot by one or two
+     * dots because a hand does not land exactly on target every tick.
+     */
+    private static float[] stepDots(float[] from, float[] to, float maxStep) {
+        double divisor = mouseDivisor();
+        if (divisor < 1.0E-6D) {
+            return new float[]{Mth.wrapDegrees(to[0]), Mth.clamp(to[1], -90.0F, 90.0F)};
+        }
+
+        int limit = Math.max(1, (int) Math.floor(Math.max(1.0F, maxStep) / divisor));
+
+        int yawDots = (int) Math.round(Mth.wrapDegrees(to[0] - from[0]) / divisor);
+        int pitchDots = (int) Math.round((to[1] - from[1]) / divisor);
+
+        yawDots = Mth.clamp(yawDots, -limit, limit);
+        pitchDots = Mth.clamp(pitchDots, -limit, limit);
+
+        if (yawDots != 0 && Math.abs(yawDots) > 2 && DOT_RANDOM.nextDouble() < 0.28D) {
+            yawDots -= Integer.signum(yawDots) * (DOT_RANDOM.nextBoolean() ? 1 : 2);
+        }
+
+        float yaw = (float) (from[0] + yawDots * divisor);
+        float pitch = (float) (from[1] + pitchDots * divisor);
+
+        return new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90.0F, 90.0F)};
+    }
+
+    private static double mouseDivisor() {
+        double sensitivity = mc.options.sensitivity().get() * 0.6D + 0.2D;
+        return sensitivity * sensitivity * sensitivity * 8.0D * 0.15D;
     }
 
     @EventTarget
@@ -158,17 +226,13 @@ public class RotationManager implements IMinecraft {
     @EventTarget
     @EventPriority(999)
     public void onStrafe(StrafeEvent event) {
-        if (mc.player == null || !isActive() || correctMovement == MovementCorrection.None) return;
-
-        event.setYaw(currentRotations[0]);
+        event.setYaw(getMovementYaw(event.getYaw()));
     }
 
     @EventTarget
     @EventPriority(999)
     public void onJump(JumpEvent event) {
-        if (mc.player == null || !isActive() || correctMovement == MovementCorrection.None) return;
-
-        event.setYaw(currentRotations[0]);
+        event.setYaw(getMovementYaw(event.getYaw()));
     }
 
     @EventTarget

@@ -7,8 +7,16 @@ public final class Backdrop {
     private Image blurred;
     private int surfaceWidth = -1;
     private int surfaceHeight = -1;
+    private Paint blurPaint;
+    private Paint drawPaint;
+    private float sigmaX;
+    private float sigmaY;
 
     public void capture(Skia skia, int downsample, float radius) {
+        capture(skia, downsample, radius, radius);
+    }
+
+    public void capture(Skia skia, int downsample, float radiusX, float radiusY) {
         release();
         if (skia.surface == null || skia.context == null) return;
 
@@ -24,13 +32,19 @@ public final class Backdrop {
 
         if (blurSurface == null) return;
 
-        try (Image frame = skia.surface.makeImageSnapshot();
-             Paint paint = new Paint();
-             ImageFilter filter = ImageFilter.makeBlur(radius / downsample, radius / downsample, FilterTileMode.CLAMP)) {
-            paint.setImageFilter(filter);
+        float nextSigmaX = radiusX / downsample;
+        float nextSigmaY = radiusY / downsample;
+        if (blurPaint == null || sigmaX != nextSigmaX || sigmaY != nextSigmaY) {
+            if (blurPaint != null) blurPaint.close();
+            try (ImageFilter filter = ImageFilter.makeBlur(nextSigmaX, nextSigmaY, FilterTileMode.CLAMP)) {
+                blurPaint = new Paint().setImageFilter(filter).setBlendMode(BlendMode.SRC);
+            }
+            sigmaX = nextSigmaX;
+            sigmaY = nextSigmaY;
+        }
+        try (Image frame = skia.surface.makeImageSnapshot()) {
             Canvas canvas = blurSurface.getCanvas();
-            canvas.clear(0xFF000000);
-            canvas.drawImageRect(frame, Rect.makeWH(frame.getWidth(), frame.getHeight()), Rect.makeWH(width, height), SamplingMode.LINEAR, paint, true);
+            canvas.drawImageRect(frame, Rect.makeWH(frame.getWidth(), frame.getHeight()), Rect.makeWH(width, height), SamplingMode.LINEAR, blurPaint, true);
         }
 
         blurred = blurSurface.makeImageSnapshot();
@@ -43,13 +57,16 @@ public final class Backdrop {
     public void draw(Canvas canvas, float x, float y, float width, float height, float radius, float screenWidth, float screenHeight, float alpha) {
         if (blurred == null) return;
 
+        if (drawPaint == null) drawPaint = new Paint();
         canvas.save();
-        canvas.clipRRect(RRect.makeXYWH(x, y, width, height, radius), ClipMode.INTERSECT, true);
-        try (Paint paint = new Paint()) {
-            paint.setAlphaf(Math.max(0.0F, Math.min(1.0F, alpha)));
-            canvas.drawImageRect(blurred, Rect.makeWH(blurred.getWidth(), blurred.getHeight()), Rect.makeWH(screenWidth, screenHeight), SamplingMode.LINEAR, paint, true);
+        try {
+            canvas.clipRRect(RRect.makeXYWH(x, y, width, height, radius), ClipMode.INTERSECT, true);
+            drawPaint.setAlphaf(Math.clamp(alpha, 0F, 1F));
+            canvas.drawImageRect(blurred, Rect.makeWH(blurred.getWidth(), blurred.getHeight()),
+                    Rect.makeWH(screenWidth, screenHeight), SamplingMode.LINEAR, drawPaint, true);
+        } finally {
+            canvas.restore();
         }
-        canvas.restore();
     }
 
     public void release() {
@@ -61,6 +78,14 @@ public final class Backdrop {
 
     public void destroy() {
         release();
+        if (drawPaint != null) {
+            drawPaint.close();
+            drawPaint = null;
+        }
+        if (blurPaint != null) {
+            blurPaint.close();
+            blurPaint = null;
+        }
         if (blurSurface != null) {
             blurSurface.close();
             blurSurface = null;

@@ -1,10 +1,7 @@
 package cn.leader.ui.clickgui;
 
 import cn.leader.module.Module;
-import cn.leader.module.value.Value;
-import cn.leader.module.value.impl.*;
 import cn.leader.ui.clickgui.components.ValueComponent;
-import cn.leader.ui.clickgui.components.impl.*;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.animation.Easing;
 import cn.leader.util.animation.EasingAnimation;
@@ -14,14 +11,13 @@ import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
 import org.jetbrains.skija.Canvas;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public class ModuleButton {
     public static final float HEIGHT = 20;
 
     private final Module module;
-    private final List<ValueComponent> components = new ArrayList<>();
+    private final List<ValueComponent> components;
     private final EasingAnimation expandAnimation = new EasingAnimation(Easing.EASE_OUT_QUART, 220);
     private final EasingAnimation toggleAnimation = new EasingAnimation(Easing.EASE_OUT_QUART, 200);
     private final EasingAnimation hoverAnimation = new EasingAnimation(Easing.EASE_OUT_QUART, 150);
@@ -31,19 +27,7 @@ public class ModuleButton {
     public ModuleButton(Module module) {
         this.module = module;
         this.toggleAnimation.setValue(module.isEnabled() ? 1 : 0);
-        for (Value value : module.getValues()) {
-            if (value instanceof BoolValue bool) {
-                components.add(new BoolComponent(bool));
-            } else if (value instanceof ModeValue mode) {
-                components.add(new ModeComponent(mode));
-            } else if (value instanceof NumberValue num) {
-                components.add(new NumberComponent(num));
-            } else if (value instanceof ColorValue color) {
-                components.add(new ColorComponent(color));
-            } else if (value instanceof MultiBoolValue multi) {
-                components.add(new MultiBoolComponent(multi));
-            }
-        }
+        this.components = ValueComponent.createAll(module.getValues());
     }
 
     private float componentsHeight() {

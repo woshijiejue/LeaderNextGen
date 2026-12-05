@@ -1,20 +1,46 @@
 package cn.injection;
 
+import cn.leader.Client;
 import cn.leader.event.impl.Render3DEvent;
 import cn.leader.event.impl.RenderSkiaEvent;
+import cn.leader.module.impl.visual.ESP;
 import cn.leader.module.impl.visual.NoHurtCam;
+import cn.leader.ui.menu.BailuMenuScreen;
 import cn.leader.util.IMinecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import com.mojang.blaze3d.vertex.PoseStack;
+import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(GameRenderer.class)
 public abstract class MixinGameRenderer implements IMinecraft {
+
+    @Inject(method = "render", at = @At("HEAD"))
+    private void clearEspFrame(DeltaTracker tickCounter, boolean tick, CallbackInfo ci) {
+        Client client = Client.instance;
+        if (client != null && client.getModuleManager() != null) {
+            ESP esp = client.getModuleManager().getModule(ESP.class);
+            if (esp != null) esp.clearProjection();
+        }
+    }
+
+    @ModifyArg(method = "renderLevel", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/ProjectionMatrixBuffer;getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/blaze3d/buffers/GpuBufferSlice;"),
+            index = 0)
+    private Matrix4f captureEspProjection(Matrix4f projection) {
+        ESP esp = instance.getModuleManager().getModule(ESP.class);
+        if (esp != null && esp.isEnabled()) {
+            GameRenderer renderer = (GameRenderer) (Object) this;
+            esp.captureProjection(renderer.gameRenderState().levelRenderState.cameraRenderState, projection);
+        }
+        return projection;
+    }
 
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V", shift = At.Shift.AFTER))
     private void renderWorld(DeltaTracker tickCounter, CallbackInfo ci) {
@@ -30,6 +56,10 @@ public abstract class MixinGameRenderer implements IMinecraft {
 
     @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V", shift = At.Shift.AFTER))
     private void renderSkiaScreen(DeltaTracker tickCounter, boolean tick, CallbackInfo ci) {
+        if (mc.gui.screen() instanceof BailuMenuScreen) {
+            instance.getSkiaManager().render(RenderSkiaEvent.Layer.SCREEN);
+            return;
+        }
         if (mc.player == null || mc.level == null) return;
 
         instance.getSkiaManager().render(RenderSkiaEvent.Layer.SCREEN);

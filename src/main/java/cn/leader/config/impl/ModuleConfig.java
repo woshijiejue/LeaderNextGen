@@ -101,9 +101,7 @@ public final class ModuleConfig extends Config {
     private void deserializeModule(final Module module, final JsonObject moduleObject) {
         if (moduleObject.has("enabled")) {
             final boolean shouldEnable = moduleObject.get("enabled").getAsBoolean();
-            if (shouldEnable != module.isEnabled()) {
-                module.toggle();
-            }
+            module.setEnabled(shouldEnable);
         }
 
         if (moduleObject.has("key")) {
@@ -148,4 +146,5 @@ public final class ModuleConfig extends Config {
             }
         }
     }
+
 }

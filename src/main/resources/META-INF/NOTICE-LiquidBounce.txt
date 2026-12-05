@@ -1,0 +1,18 @@
+LiquidBounce AutoBlock adaptation
+
+The AutoBlock attack-preparation and immediate-recovery control flow in
+cn.leader.module.impl.combat.KillAura is adapted from LiquidBounce 0.42.0.
+
+Copyright (c) 2015-2026 CCBlueX
+Source project: https://github.com/CCBlueX/LiquidBounce
+Reference files: KillAuraAutoBlock.kt, KillAuraClicker.kt, InteractionUtils.kt
+
+LiquidBounce is free software licensed under the GNU General Public License,
+version 3 or (at your option) any later version. It is provided without any
+warranty, including the implied warranties of merchantability or fitness for
+a particular purpose. This adaptation is distributed under the same terms.
+The full GNU GPL version 3 text is supplied in the project LICENSE file and
+the corresponding LICENSE_LeaderNextGen entry in the compiled JAR.
+
+Local adaptations include Java/26.2 API integration, outgoing cancellation
+checks, native input ownership, and removal of independent visual blocking.

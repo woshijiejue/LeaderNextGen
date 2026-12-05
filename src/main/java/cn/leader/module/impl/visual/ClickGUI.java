@@ -17,6 +17,6 @@ public final class ClickGUI extends Module {
         if (mc.player == null || mc.level == null) return;
 
         mc.setScreenAndShow(instance.getClickGUIScreen());
-        toggle();
+        setEnabled(false);
     }
 }

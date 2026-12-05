@@ -8,6 +8,7 @@ import cn.leader.module.value.impl.NumberValue;
 
 public class PostProcessing extends Module {
     public final BoolValue blur = new BoolValue("Blur", true);
+    public final BoolValue frostedCards = new BoolValue("Frosted Cards", true, blur::getValue);
     public final NumberValue blurRadius = new NumberValue("Blur Radius", 12, 2, 40, 1, blur::getValue);
     public final ModeValue blurQuality = new ModeValue("Blur Quality", "Medium", blur::getValue, "Low", "Medium", "High");
     public final BoolValue shadow = new BoolValue("Shadow", true);

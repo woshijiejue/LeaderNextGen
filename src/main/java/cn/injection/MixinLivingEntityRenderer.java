@@ -1,7 +1,11 @@
 package cn.injection;
 
 import cn.leader.event.impl.RotationEvent;
+import cn.leader.module.impl.visual.RainEffects;
+import cn.leader.module.impl.visual.TargetESP;
+import cn.leader.Client;
 import cn.leader.util.IMinecraft;
+import cn.leader.util.render.WorldPalette;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.world.entity.LivingEntity;
@@ -18,6 +22,20 @@ public abstract class MixinLivingEntityRenderer<T extends LivingEntity, S extend
     @Inject(method = "extractRenderState(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V", at = @At("HEAD"))
     private void entity(T livingEntity, S livingEntityRenderState, float f, CallbackInfo ci) {
         RotationEvent.currentEntity = livingEntity;
+    }
+
+    @Inject(method = "extractRenderState(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V", at = @At("RETURN"))
+    private void outlineLocalPlayer(T entity, S state, float partialTick, CallbackInfo ci) {
+        var manager = Client.instance.getModuleManager();
+        var target = manager.getModule(TargetESP.class);
+        if (target.isEnabled() && target.shouldOutline(entity)) {
+            state.outlineColor = WorldPalette.SLATE;
+        }
+        var effects = manager.getModule(RainEffects.class);
+        if (entity == mc.player && !mc.options.getCameraType().isFirstPerson()
+                && effects.isEnabled() && effects.playerOutline.getValue()) {
+            state.outlineColor = WorldPalette.MIST;
+        }
     }
 
     @Redirect(method = "extractRenderState(Lnet/minecraft/world/entity/LivingEntity;Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;F)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/util/Mth;rotLerp(FFF)F", ordinal = 0))

@@ -9,6 +9,7 @@ import cn.leader.util.misc.MouseUtil;
 import cn.leader.util.render.Fonts;
 import cn.leader.util.render.DragonTheme;
 import cn.leader.util.render.PanelRenderer;
+import cn.leader.util.render.Atmosphere;
 import cn.leader.util.render.SkiaRender;
 import org.jetbrains.skija.Canvas;
 
@@ -26,6 +27,7 @@ public class Panel implements IMinecraft {
     private boolean dragging, open = true;
     private boolean draggable = true;
     private float lastBodyHeight;
+    private float measuredBodyHeight;
 
     public Panel(Category category, float x, float y) {
         this.category = category;
@@ -38,35 +40,35 @@ public class Panel implements IMinecraft {
                 .forEach(m -> buttons.add(new ModuleButton(m)));
     }
 
-    public void render(Canvas canvas, float mouseX, float mouseY, float alpha) {
+    public void render(Canvas canvas, float mouseX, float mouseY, float alpha, float viewTop, float viewBottom) {
         if (dragging) {
             x = mouseX - dragX;
             y = mouseY - dragY;
         }
 
-        float contentHeight = 0;
-        for (ModuleButton button : buttons) {
-            contentHeight += button.measure();
-        }
-
-        float bodyTarget = contentHeight + 6;
-
         openAnimation.run(open ? 1 : 0);
-        float body = bodyTarget * (float) openAnimation.getValue();
+        float body = measuredBodyHeight * (float) openAnimation.getValue();
         lastBodyHeight = body;
+        if (y >= viewBottom || y + HEADER + body <= viewTop) return;
 
         float radius = PanelRenderer.radius();
         int first = PanelRenderer.accent(0);
         int second = PanelRenderer.accent(6);
 
-        PanelRenderer.panel(canvas, x, y, WIDTH, HEADER + body, radius, alpha, first);
+        PanelRenderer.panel(canvas, x, y, WIDTH, HEADER + body, radius, alpha, first, false);
 
         canvas.save();
         SkiaRender.clipRoundRect(canvas, x, y, WIDTH, HEADER, radius);
-        SkiaRender.horizontalGradient(canvas, x, y, WIDTH, HEADER + radius, 0, SkiaRender.alpha(first, alpha), SkiaRender.alpha(second, alpha));
+        if (Atmosphere.active()) {
+            SkiaRender.horizontalGradient(canvas, x, y, WIDTH, HEADER + radius, 0, 0x333A7484, 0x003A7484);
+            SkiaRender.line(canvas, x + 9, y + HEADER - 1, x + WIDTH - 9, y + HEADER - 1, 0.6F, 0x336B8BA8);
+        } else {
+            SkiaRender.horizontalGradient(canvas, x, y, WIDTH, HEADER + radius, 0, SkiaRender.alpha(first, alpha), SkiaRender.alpha(second, alpha));
+        }
         canvas.restore();
 
-        DragonTheme.drawCrest(canvas, x + 8, y + 5, 15, alpha);
+        if (Atmosphere.active()) SkiaRender.circle(canvas, x + 16, y + HEADER / 2, 2.5F, SkiaRender.alpha(Atmosphere.WATER, alpha));
+        else DragonTheme.drawCrest(canvas, x + 8, y + 5, 15, alpha);
         SkiaFont title = Fonts.bold(9.5F);
         title.drawStringCenteredY(canvas, category.getName(), x + 29, y + HEADER / 2, SkiaRender.alpha(0xFFFFFFFF, alpha), true);
 
@@ -83,8 +85,13 @@ public class Panel implements IMinecraft {
             SkiaRender.clipRoundRect(canvas, x, y + HEADER, WIDTH, body, 0);
             float offsetY = y + HEADER + 3;
             boolean inside = MouseUtil.isHovered(mouseX, mouseY, x, y + HEADER, WIDTH, body);
+            float visibleEnd = Math.min(viewBottom, y + HEADER + body);
             for (ModuleButton button : buttons) {
-                offsetY += button.render(canvas, inside ? mouseX : -1, inside ? mouseY : -1, x, offsetY, WIDTH, alpha);
+                if (offsetY >= visibleEnd) break;
+                if (offsetY + button.getHeight() > viewTop) {
+                    button.render(canvas, inside ? mouseX : -1, inside ? mouseY : -1, x, offsetY, WIDTH, alpha);
+                }
+                offsetY += button.getHeight();
             }
             canvas.restore();
         }
@@ -101,7 +108,8 @@ public class Panel implements IMinecraft {
     public float measureFullHeight() {
         float contentHeight = 0;
         for (ModuleButton button : buttons) contentHeight += button.measure();
-        return HEADER + contentHeight + 6;
+        measuredBodyHeight = contentHeight + 6;
+        return HEADER + measuredBodyHeight;
     }
 
     public void setPosition(float x, float y) {

@@ -43,6 +43,7 @@ public final class ChestStealer extends Module {
     private final Random random = new Random();
 
     private Screen lastScreen;
+    private boolean instantExecuted;
 
     public ChestStealer() {
         super("ChestStealer", Category.Player);
@@ -52,25 +53,27 @@ public final class ChestStealer extends Module {
     @Override
     public void onEnable() {
         this.lastScreen = null;
+        this.instantExecuted = false;
         this.timer.reset();
     }
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (mc.player == null || mc.level == null) return;
-
         Screen screen = mc.gui.screen();
-
-        if (screen instanceof AbstractContainerScreen<?> container
-                && container.getMenu() instanceof ChestMenu menu) {
-            if (screen != this.lastScreen) {
+        if (screen != this.lastScreen) {
+            this.lastScreen = screen;
+            this.instantExecuted = false;
+            if (screen instanceof AbstractContainerScreen<?> container && container.getMenu() instanceof ChestMenu) {
                 this.timer.reset();
-            } else {
-                handleChest(container, menu);
             }
+            return;
         }
 
-        this.lastScreen = screen;
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+        if (screen instanceof AbstractContainerScreen<?> container
+                && container.getMenu() instanceof ChestMenu menu && menu == mc.player.containerMenu) {
+            handleChest(container, menu);
+        }
     }
 
     private void handleChest(AbstractContainerScreen<?> container, ChestMenu menu) {
@@ -83,17 +86,16 @@ public final class ChestStealer extends Module {
                 || (this.enderChest.getValue() && title.equals(ender));
         if (!target) return;
 
-        int nextDelay = randomDelay();
+        boolean instant = this.minDelay.getValue() == 0.0F && this.maxDelay.getValue() == 0.0F;
+        if (!instant) this.instantExecuted = false;
+        int nextDelay = instant ? 0 : randomDelay();
 
         if (isChestEmpty(menu)) {
-            if (this.timer.hasTimeElapsed(nextDelay)) {
-                if (this.autoClose.getValue() && this.timer.hasTimeElapsed(this.closeDelay.getValue())) {
-                    mc.player.closeContainer();
-                    this.timer.reset();
-                }
-            }
+            closeChestWhenReady(nextDelay);
             return;
         }
+        if (this.instantExecuted || (instant && !menu.getCarried().isEmpty())) return;
+        if (!instant && !this.timer.hasTimeElapsed(nextDelay)) return;
 
         List<Integer> slots = new ArrayList<>();
         for (int i = 0; i < menu.getRowCount() * 9; i++) {
@@ -108,12 +110,21 @@ public final class ChestStealer extends Module {
                 logSkip(menu, stack);
                 continue;
             }
-            if (!this.timer.hasTimeElapsed(nextDelay)) continue;
-
             ClickSlotUtils.shiftClick(menu.containerId, slotId);
             this.timer.reset();
 
-            if (nextDelay > 0) break;
+            if (!instant) return;
+        }
+
+        this.instantExecuted = true;
+        if (isChestEmpty(menu)) closeChestWhenReady(0);
+    }
+
+    private void closeChestWhenReady(int nextDelay) {
+        if (this.autoClose.getValue() && this.timer.finished(nextDelay)
+                && this.timer.finished(this.closeDelay.getValue().longValue())) {
+            mc.player.closeContainer();
+            this.timer.reset();
         }
     }
 

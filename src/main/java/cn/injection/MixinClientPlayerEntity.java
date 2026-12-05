@@ -2,6 +2,9 @@ package cn.injection;
 
 import cn.leader.Client;
 import cn.leader.event.impl.*;
+import cn.leader.manager.RotationManager;
+import cn.leader.module.impl.combat.KillAura;
+import cn.leader.module.impl.movement.NoSlow;
 import cn.leader.util.IMinecraft;
 import com.mojang.authlib.GameProfile;
 import net.minecraft.client.Minecraft;
@@ -22,14 +25,13 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LocalPlayer.class)
 public abstract class MixinClientPlayerEntity extends AbstractClientPlayer implements IMinecraft {
 
     @Shadow
     public ClientInput input;
-    @Shadow
-    protected int sprintTriggerTime;
     @Shadow
     private double xLast;
     @Shadow
@@ -74,6 +76,8 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
     @Inject(method = "aiStep", at = @At("HEAD"))
     private void tickMovement(final CallbackInfo ci) {
         instance.getEventManager().call(new LivingUpdateEvent());
+        instance.getEventManager().call(new EarlyPlaceEvent(
+                RotationManager.currentRotations[0], RotationManager.currentRotations[1]));
     }
 
     @Inject(method = "move", at = @At("HEAD"), cancellable = true)
@@ -91,15 +95,26 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
 
     @Redirect(method = "modifyInput", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/phys/Vec2;scale(F)Lnet/minecraft/world/phys/Vec2;", ordinal = 1))
     private Vec2 itemUseSlowdown(final Vec2 move, final float multiplier) {
-        final SlowEvent event = new SlowEvent(multiplier, multiplier);
+        KillAura aura = instance.getModuleManager().getModule(KillAura.class);
+        float baseMultiplier = aura != null && aura.requiresBlockSlowdown() ? aura.blockSlowdownMultiplier() : multiplier;
+        final SlowEvent event = new SlowEvent(baseMultiplier, baseMultiplier);
         instance.getEventManager().call(event);
 
         if (event.isCancelled()) {
             return move;
         }
 
-        this.sprintTriggerTime = 0;
         return new Vec2(move.x * event.getSideways(), move.y * event.getForward());
+    }
+
+    @Inject(method = "isSlowDueToUsingItem", at = @At("RETURN"), cancellable = true)
+    private void allowBlockSprint(CallbackInfoReturnable<Boolean> cir) {
+        if (!cir.getReturnValueZ()) return;
+        KillAura aura = instance.getModuleManager().getModule(KillAura.class);
+        NoSlow noSlow = instance.getModuleManager().getModule(NoSlow.class);
+        if ((aura != null && aura.requiresBlockSlowdown()) || (noSlow != null && noSlow.allowsSwordSprint())) {
+            cir.setReturnValue(false);
+        }
     }
 
     @Inject(method = "sendPosition", at = @At("HEAD"), cancellable = true)

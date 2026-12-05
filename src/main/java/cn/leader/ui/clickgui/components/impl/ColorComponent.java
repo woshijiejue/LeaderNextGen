@@ -27,6 +27,11 @@ public final class ColorComponent extends ValueComponent {
     }
 
     @Override
+    public boolean isDragging() {
+        return draggingSaturationBrightness || draggingHue;
+    }
+
+    @Override
     public float render(Canvas canvas, float mouseX, float mouseY, float x, float y, float width, float alpha) {
         ColorValue value = (ColorValue) getValue();
         if (draggingSaturationBrightness) updateSaturationBrightness(value, mouseX, mouseY, x, y, width);

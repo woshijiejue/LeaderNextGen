@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="705" viewBox="0 0 520 705"><title>题 9.2 四个内心共圆</title><rect width="520" height="705" fill="white"/><style>.edge,.axis,.given,.secant,.result,.bis{fill:none}.edge{stroke:#26354a;stroke-width:1.6}.axis{stroke:#9aa9b8;stroke-dasharray:5 5}.given{stroke:#567f9f;stroke-width:2}.secant{stroke:#ae612b;stroke-width:2}.result{stroke:#7b358d;stroke-width:2.2;stroke-dasharray:6 4}.bis{stroke:#3a8172;stroke-width:1.45;stroke-dasharray:4 4}text{font:italic 18px Georgia,serif;paint-order:stroke;stroke:white;stroke-width:2.7px;stroke-linejoin:round}</style>
+<circle cx="260" cy="492.67" r="173.33" class="given"/>
+<line x1="260" y1="42" x2="260" y2="666" class="axis"/>
+<line x1="260" y1="42" x2="100" y2="426" class="edge"/>
+<line x1="260" y1="42" x2="420" y2="426" class="edge"/>
+<line x1="100" y1="426" x2="420" y2="426" class="edge"/>
+<line x1="100" y1="426" x2="326.67" y2="332.67" class="edge"/>
+<line x1="420" y1="426" x2="326.67" y2="332.67" class="edge"/>
+<line x1="260" y1="426" x2="326.67" y2="332.67" class="edge"/>
+<line x1="260" y1="42" x2="326.67" y2="332.67" class="edge"/>
+<line x1="260" y1="42" x2="232.02" y2="371.64" class="bis"/>
+<line x1="260" y1="426" x2="232.02" y2="371.64" class="bis"/>
+<line x1="260" y1="42" x2="365.64" y2="371.64" class="bis"/>
+<line x1="260" y1="426" x2="365.64" y2="371.64" class="bis"/>
+<line x1="260" y1="666" x2="239.17" y2="287.41" class="secant"/>
+<line x1="260" y1="666" x2="349.16" y2="320.22" class="secant"/>
+<circle cx="283.35" cy="340.08" r="68.74" class="result"/>
+<circle cx="260" cy="42" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="261" y="31" fill="#26354a">A</text>
+<circle cx="100" cy="426" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="77" y="426" fill="#26354a">B</text>
+<circle cx="420" cy="426" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="430" y="426" fill="#26354a">C</text>
+<circle cx="260" cy="426" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="270" y="438" fill="#26354a">M</text>
+<circle cx="260" cy="319.33" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="241" y="316.33" fill="#26354a">I</text>
+<circle cx="260" cy="666" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="268" y="682" fill="#26354a">H</text>
+<circle cx="326.67" cy="332.67" r="3.3" fill="#26354a" stroke="white" stroke-width="1.25"/><text x="307.67" y="327.67" fill="#26354a">K</text>
+<circle cx="239.17" cy="287.41" r="4.5" fill="#7b358d" stroke="white" stroke-width="1.25"/><text x="219.17" y="283.41" fill="#7b358d">P</text>
+<circle cx="349.16" cy="320.22" r="4.5" fill="#7b358d" stroke="white" stroke-width="1.25"/><text x="359.16" y="317.22" fill="#7b358d">Q</text>
+<circle cx="245.22" cy="397.27" r="4.5" fill="#7b358d" stroke="white" stroke-width="1.25"/><text x="224.22" y="410.27" fill="#7b358d">R</text>
+<circle cx="331.35" cy="389.28" r="4.5" fill="#7b358d" stroke="white" stroke-width="1.25"/><text x="340.35" y="404.28" fill="#7b358d">S</text>
+<circle cx="232.02" cy="371.64" r="3.3" fill="#327668" stroke="white" stroke-width="1.25"/><text x="206.02" y="373.64" fill="#327668">L<tspan dy="4" font-size="12">B</tspan></text>
+<circle cx="365.64" cy="371.64" r="3.3" fill="#327668" stroke="white" stroke-width="1.25"/><text x="372.64" y="378.64" fill="#327668">L<tspan dy="4" font-size="12">C</tspan></text>
+</svg>

@@ -11,12 +11,23 @@ base {
 }
 
 repositories {
+    mavenCentral {
+        content {
+            includeModule "javazoom", "jlayer"
+            includeModule "com.google.zxing", "core"
+            includeModule "com.google.zxing", "zxing-parent"
+        }
+    }
     maven {
         url = 'https://packages.jetbrains.team/maven/p/skija/maven'
     }
 }
 
 dependencies {
+    implementation "javazoom:jlayer:1.0.1"
+    include "javazoom:jlayer:1.0.1"
+    implementation "com.google.zxing:core:3.5.3"
+    include "com.google.zxing:core:3.5.3"
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     // No mappings declaration: Fabric Loom 1.19 supplies Mojang official mappings for 26.x,
     // Yarn is not published for these versions.
@@ -82,11 +93,5 @@ publishing {
         }
     }
     repositories {
-    }
-}
-tasks.named('compileJava') {
-    doFirst {
-        println "DEBUG_ALL_ARGS=" + options.allCompilerArgs
-        println "DEBUG_PROC_PATH=" + options.annotationProcessorPath?.files?.collect { it.name }
     }
 }

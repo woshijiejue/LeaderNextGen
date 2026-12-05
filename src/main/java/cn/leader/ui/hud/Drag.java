@@ -60,6 +60,22 @@ public abstract class Drag extends Module {
         return false;
     }
 
+    protected float horizontalAnchor() {
+        return isRightAnchored() ? 1F : 0F;
+    }
+
+    protected float verticalAnchor() {
+        return 0F;
+    }
+
+    public final float getLeft() {
+        return renderX - width * horizontalAnchor();
+    }
+
+    public final float getTop() {
+        return renderY - height * verticalAnchor();
+    }
+
     public final void onChatGUI(double mouseX, double mouseY, boolean dragAllowed) {
         this.updatePos();
 
@@ -86,13 +102,12 @@ public abstract class Drag extends Module {
             this.percentX += deltaPercentX;
             this.percentY += deltaPercentY;
 
-            if (isRightAnchored()) {
-                this.percentX = Math.max(this.width / scaledWidth, Math.min(1, this.percentX));
-            } else {
-                this.percentX = Math.max(0, Math.min(1 - (this.width / scaledWidth), this.percentX));
-            }
-
-            this.percentY = Math.max(0, Math.min(1 - (this.height / scaledHeight), this.percentY));
+            float xFraction = Math.min(1F, width / scaledWidth);
+            float yFraction = Math.min(1F, height / scaledHeight);
+            this.percentX = Math.clamp(this.percentX, xFraction * horizontalAnchor(),
+                    1F - xFraction * (1F - horizontalAnchor()));
+            this.percentY = Math.clamp(this.percentY, yFraction * verticalAnchor(),
+                    1F - yFraction * (1F - verticalAnchor()));
             this.lastMouseX = (float)mouseX;
             this.lastMouseY = (float)mouseY;
             this.updatePos();
@@ -100,8 +115,8 @@ public abstract class Drag extends Module {
     }
 
     protected boolean isHovered(float mouseX, float mouseY) {
-        float x = isRightAnchored() ? (this.renderX - this.width) : this.renderX;
-        return MouseUtil.isHovered(mouseX, mouseY, x, this.renderY, this.width, this.height);
+        if (width <= 0F || height <= 0F) return false;
+        return MouseUtil.isHovered(mouseX, mouseY, getLeft(), getTop(), width, height);
     }
 
     public abstract void render(Canvas canvas);
