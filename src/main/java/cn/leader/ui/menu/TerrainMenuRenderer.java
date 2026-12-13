@@ -33,6 +33,10 @@ final class TerrainMenuRenderer implements AutoCloseable {
             place(button, LEFT, 225F, ACTION_WIDTH, 23F);
         }
 
+        void placeAccount(Button button) {
+            place(button, LEFT, 253F, ACTION_WIDTH, 23F);
+        }
+
         private void place(Button button, float left, float top, float width, float height) {
             button.setRectangle(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)),
                     Math.round(x + left * scale), Math.round(y + top * scale));
@@ -49,7 +53,7 @@ final class TerrainMenuRenderer implements AutoCloseable {
                 designWidth, scale, compact);
     }
 
-    void render(Canvas canvas, int width, int height, Layout layout, List<Button> actions, Button theme,
+    void render(Canvas canvas, int width, int height, Layout layout, List<Button> actions, Button theme, Button account,
                 String themeName, float[] hover, float mouseX, float mouseY, float driftX, float driftY) {
         SkiaRender.verticalGradient(canvas, 0, 0, width, height, 0, 0xFF101A23, 0xFF1A2D37);
         canvas.save();
@@ -73,6 +77,7 @@ final class TerrainMenuRenderer implements AutoCloseable {
                     LEFT + 22, 80, TerrainTheme.MUTED, false);
             for (int i = 0; i < actions.size(); i++) drawAction(canvas, layout, actions.get(i), i, hover[i]);
             drawTheme(canvas, layout, theme, themeName, mouseX, mouseY);
+            drawAction(canvas, layout, account, actions.size(), account.isMouseOver(mouseX, mouseY) ? 1 : 0);
         } finally {
             canvas.restore();
         }

@@ -20,6 +20,7 @@ final class MusicAccountScreen extends MusicPage {
     private Button action;
     private Button resume;
     private Button qrMode;
+    private Button webLogin;
     private URI openedVerification;
     private boolean opened;
 
@@ -36,13 +37,20 @@ final class MusicAccountScreen extends MusicPage {
             CloudAccount.open();
         }
         int y = bottom() - 28;
-        int buttonWidth = halfWidth() - 15;
-        action = addRenderableWidget(new AccountButton("重新获取", width / 2 - buttonWidth - 3, y, buttonWidth, this::accountAction));
+        int gap = 4;
+        int left = width / 2 - halfWidth() + 10;
+        int buttonWidth = (halfWidth() * 2 - 20 - gap * 2) / 3;
+        action = addRenderableWidget(new AccountButton("重新获取", left, y, buttonWidth, this::accountAction));
+        webLogin = addRenderableWidget(new AccountButton("官网登录", left + buttonWidth + gap, y, buttonWidth,
+                CloudAccount::openWebLogin));
         qrMode = addRenderableWidget(new AccountButton(qrModeLabel(), width / 2 + 4, top() + 8, 91,
-                CloudAccount::switchQrType));
+                () -> {
+                    openedVerification = null;
+                    CloudAccount.switchQrType();
+                }));
         resume = addRenderableWidget(new AccountButton("验证完成，继续登录", width / 2 - 74,
                 (top() + bottom()) / 2 + 10, 148, this::verificationAction));
-        var back = addRenderableWidget(new AccountButton("返回播放器", width / 2 + 3, y, buttonWidth, this::onClose));
+        var back = addRenderableWidget(new AccountButton("返回", left + 2 * (buttonWidth + gap), y, buttonWidth, this::onClose));
         setInitialFocus(back);
         tick();
     }
@@ -53,7 +61,8 @@ final class MusicAccountScreen extends MusicPage {
             openedVerification = verification.page();
             Util.getPlatform().openUri(openedVerification);
         } else if (verification.required()) {
-            CloudAccount.switchQrType();
+            if (NetEaseWebLogin.available()) CloudAccount.open();
+            else Util.getPlatform().openUri(CloudAccount.OFFICIAL_LOGIN);
         } else {
             openedVerification = null;
             if (CloudAccount.signedIn()) CloudAccount.logout();
@@ -82,18 +91,19 @@ final class MusicAccountScreen extends MusicPage {
         var verification = CloudAccount.verification();
         if (!verification.required()) openedVerification = null;
         boolean canVerify = verification.page() != null;
-        String buttonLabel = signed ? "退出登录" : canVerify ? "打开网易验证"
-                : verification.required() ? "更换扫码方式" : "重新获取";
+        boolean canWebLogin = NetEaseWebLogin.available();
+        String buttonLabel = signed ? "退出登录" : canVerify ? "网易验证"
+                : verification.required() && !canWebLogin ? "打开官网" : "重新扫码";
         if (!buttonLabel.equals(action.getMessage().getString())) action.setMessage(Component.literal(buttonLabel));
-        action.active = signed || canVerify || !CloudAccount.polling || CloudAccount.qr != null;
+        action.active = !CloudAccount.webLoginPending && (signed || canVerify || !CloudAccount.polling || CloudAccount.qr != null);
+        webLogin.visible = !signed && canWebLogin;
+        webLogin.active = !CloudAccount.webLoginPending;
         qrMode.visible = !signed;
         String modeLabel = qrModeLabel();
         if (!modeLabel.equals(qrMode.getMessage().getString())) qrMode.setMessage(Component.literal(modeLabel));
-        qrMode.active = !signed;
+        qrMode.active = !signed && !CloudAccount.webLoginPending;
         resume.visible = canVerify;
-        resume.active = resume.visible && (!canVerify || verification.page().equals(openedVerification));
-        String resumeLabel = "验证完成，继续登录";
-        if (!resumeLabel.equals(resume.getMessage().getString())) resume.setMessage(Component.literal(resumeLabel));
+        resume.active = canVerify && verification.page().equals(openedVerification);
         BitMatrix current = CloudAccount.qr;
         if (uploaded != current) updateCode(current);
     }
@@ -101,6 +111,7 @@ final class MusicAccountScreen extends MusicPage {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         boolean signed = CloudAccount.signedIn();
+        var verification = CloudAccount.verification();
         super.extractRenderState(graphics, mouseX, mouseY, delta);
         int center = width / 2;
         int left = center - halfWidth();
@@ -117,11 +128,11 @@ final class MusicAccountScreen extends MusicPage {
         } else if (signed) {
             String name = CloudAccount.nickname.isBlank() ? "网易云音乐账号" : CloudAccount.nickname;
             graphics.centeredText(type, type.plainSubstrByWidth(name, 170), center, (bottom() + top()) / 2 - 8, 0xFFA2E2DE);
-        } else if (CloudAccount.verification().required()) {
+        } else if (verification.required()) {
             int middle = (top() + bottom()) / 2;
             graphics.centeredText(type, "网易云要求额外安全验证", center, middle - 17, 0xFFA2E2DE);
-            String explanation = CloudAccount.verification().page() == null
-                    ? "尝试切换上方扫码协议"
+            String explanation = verification.page() == null
+                    ? "请选择下方的官网登录"
                     : "请在浏览器完成网易验证";
             graphics.centeredText(type, explanation, center, middle - 3, 0xFFBFCFD8);
         }

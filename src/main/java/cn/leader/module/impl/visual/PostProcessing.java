@@ -5,6 +5,7 @@ import cn.leader.module.Module;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
+import cn.leader.util.render.RaindropTheme;
 
 public class PostProcessing extends Module {
     public final BoolValue blur = new BoolValue("Blur", true);
@@ -15,8 +16,9 @@ public class PostProcessing extends Module {
     public final NumberValue shadowRadius = new NumberValue("Shadow Radius", 10, 2, 30, 1, shadow::getValue);
     public final NumberValue shadowAlpha = new NumberValue("Shadow Alpha", 0.5F, 0.05F, 1, 0.05F, shadow::getValue);
     public final BoolValue glow = new BoolValue("Glow", false);
-    public final NumberValue glowRadius = new NumberValue("Glow Radius", 12, 2, 30, 1, glow::getValue);
-    public final NumberValue glowAlpha = new NumberValue("Glow Alpha", 0.45F, 0.05F, 1, 0.05F, glow::getValue);
+    public final BoolValue raindropGlow = new BoolValue("Raindrop HUD Glow", true, RaindropTheme::active);
+    public final NumberValue glowRadius = new NumberValue("Glow Radius", 12, 2, 30, 1, this::showGlowControls);
+    public final NumberValue glowAlpha = new NumberValue("Glow Alpha", 0.45F, 0.05F, 1, 0.05F, this::showGlowControls);
     public final BoolValue screenDim = new BoolValue("ClickGUI Dim", true);
 
     public PostProcessing() {
@@ -43,5 +45,13 @@ public class PostProcessing extends Module {
 
     public boolean glowActive() {
         return isEnabled() && glow.getValue();
+    }
+
+    public boolean raindropGlowActive() {
+        return isEnabled() && raindropGlow.getValue();
+    }
+
+    private boolean showGlowControls() {
+        return glow.getValue() || RaindropTheme.active() && raindropGlow.getValue();
     }
 }

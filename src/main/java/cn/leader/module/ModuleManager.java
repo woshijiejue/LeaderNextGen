@@ -59,6 +59,7 @@ public class ModuleManager implements IMinecraft {
                  new MusicOverlay(),
                  new Notifications(),
                  new ColdMistWorld(),
+                 new SkyEffects(),
                  new ChestESP(),
                  new TargetESP(),
                  new WaterFilm(),

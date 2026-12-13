@@ -4,6 +4,7 @@ import cn.leader.module.value.impl.ColorValue;
 import cn.leader.ui.clickgui.components.ValueComponent;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
+import cn.leader.util.render.MonolithTheme;
 import cn.leader.util.render.SkiaRender;
 import org.jetbrains.skija.Canvas;
 
@@ -36,32 +37,36 @@ public final class ColorComponent extends ValueComponent {
         ColorValue value = (ColorValue) getValue();
         if (draggingSaturationBrightness) updateSaturationBrightness(value, mouseX, mouseY, x, y, width);
         if (draggingHue) updateHue(value, mouseX, x, width);
+        boolean monolith = MonolithTheme.active();
 
         if (hovered(mouseX, mouseY, x, y, width, HEADER_HEIGHT)) {
-            SkiaRender.roundRect(canvas, x, y, width, HEADER_HEIGHT, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
+            SkiaRender.roundRect(canvas, x, y, width, HEADER_HEIGHT, monolith ? MonolithTheme.CONTROL_RADIUS : 3.0F,
+                    SkiaRender.alpha(monolith ? MonolithTheme.HOVER : 0xFFFFFFFF, (monolith ? 0.65F : 0.035F) * alpha));
         }
-        SkiaFont font = Fonts.regular(8.5F);
+        SkiaFont font = monolith ? MonolithTheme.regular(7.5F) : Fonts.regular(8.5F);
         font.drawStringCenteredY(canvas, value.getName(), x + 5.0F, y + HEADER_HEIGHT / 2.0F,
-                SkiaRender.alpha(0xFFC8C8D0, alpha), false);
-        SkiaRender.roundRect(canvas, x + width - 22.0F, y + 4.0F, 16.0F, 10.0F, 3.0F,
+                SkiaRender.alpha(monolith ? MonolithTheme.MUTED : 0xFFC8C8D0, alpha), false);
+        float swatchR = monolith ? MonolithTheme.CONTROL_RADIUS : 3.0F;
+        SkiaRender.roundRect(canvas, x + width - 22.0F, y + 4.0F, 16.0F, 10.0F, swatchR,
                 SkiaRender.alpha(value.getValue().getRGB(), alpha));
-        SkiaRender.roundRectOutline(canvas, x + width - 22.0F, y + 4.0F, 16.0F, 10.0F, 3.0F, 0.7F,
-                SkiaRender.alpha(0xBFFFFFFF, alpha));
+        SkiaRender.roundRectOutline(canvas, x + width - 22.0F, y + 4.0F, 16.0F, 10.0F, swatchR, 0.7F,
+                SkiaRender.alpha(monolith ? MonolithTheme.BORDER_STRONG : 0xBFFFFFFF, alpha));
 
-        if (expanded) drawPicker(canvas, value, x, y + HEADER_HEIGHT + 3.0F, width, alpha);
+        if (expanded) drawPicker(canvas, value, x, y + HEADER_HEIGHT + 3.0F, width, alpha, monolith);
         lastHeight = getHeight();
         return lastHeight;
     }
 
-    private void drawPicker(Canvas canvas, ColorValue value, float x, float y, float width, float alpha) {
+    private void drawPicker(Canvas canvas, ColorValue value, float x, float y, float width, float alpha, boolean monolith) {
         float swatchWidth = Math.max(1.0F, width - 10.0F);
         float swatchX = x + 5.0F;
         float hueY = y + PICKER_HEIGHT + 3.0F;
+        float r = monolith ? MonolithTheme.CONTROL_RADIUS : 4.0F;
         int pureHue = Color.getHSBColor(value.getHue(), 1.0F, 1.0F).getRGB();
-        SkiaRender.roundRect(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, 4.0F, SkiaRender.alpha(pureHue, alpha));
-        SkiaRender.horizontalGradient(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, 4.0F,
+        SkiaRender.roundRect(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, r, SkiaRender.alpha(pureHue, alpha));
+        SkiaRender.horizontalGradient(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, r,
                 SkiaRender.alpha(0xFFFFFFFF, alpha), SkiaRender.alpha(pureHue, alpha));
-        SkiaRender.verticalGradient(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, 4.0F,
+        SkiaRender.verticalGradient(canvas, swatchX, y, swatchWidth, PICKER_HEIGHT, r,
                 SkiaRender.alpha(0x00000000, alpha), SkiaRender.alpha(0xFF000000, alpha));
 
         float cursorX = swatchX + value.getSaturation() * swatchWidth;
@@ -73,7 +78,7 @@ public final class ColorComponent extends ValueComponent {
         float segmentWidth = swatchWidth / 6.0F;
         for (int i = 0; i < 6; i++) {
             SkiaRender.horizontalGradient(canvas, swatchX + i * segmentWidth, hueY, segmentWidth + 0.5F,
-                    HUE_HEIGHT, 3.0F, SkiaRender.alpha(hues[i], alpha), SkiaRender.alpha(hues[i + 1], alpha));
+                    HUE_HEIGHT, monolith ? 1.0F : 3.0F, SkiaRender.alpha(hues[i], alpha), SkiaRender.alpha(hues[i + 1], alpha));
         }
         float markerX = swatchX + value.getHue() * swatchWidth;
         SkiaRender.roundRect(canvas, markerX - 1.0F, hueY - 1.0F, 2.0F, HUE_HEIGHT + 2.0F, 1.0F,

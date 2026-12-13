@@ -4,6 +4,7 @@ import org.jetbrains.skija.*;
 import org.jetbrains.skija.shaper.Shaper;
 
 public class SkiaFont {
+    private static Canvas outlineCanvas;
     private final FontCache cache = new FontCache(4096);
     private final Paint paint = new Paint().setAntiAlias(true);
     private final Shaper shaper = Shaper.make();
@@ -62,12 +63,42 @@ public class SkiaFont {
 
     public void drawStringCenteredY(Canvas canvas, String text, float x, float centerY, int color, boolean shadow) {
         if (text == null || text.isEmpty()) return;
+        renderText(canvas, text, x, centeredBaseline(centerY), color, shadow);
+    }
+
+    public void drawShadedCenteredY(Canvas canvas, String text, float x, float centerY, Shader shader, float opacity) {
+        if (text == null || text.isEmpty() || opacity <= 0.01F) return;
+        float baseline = centeredBaseline(centerY);
+        int alpha = Math.round(Math.min(1F, opacity) * 255F) << 24;
+        try {
+            for (FontCache.Segment seg : cache.get(text, this).segments) {
+                boolean shaded = seg.color == FontCache.BASE_COLOR;
+                paint.setColor(alpha | (shaded ? 0xFFFFFF : seg.color)).setShader(shaded ? shader : null);
+                float segmentBaseline = baseline + (seg.fallback ? fallbackShift : 0);
+                canvas.drawTextBlob(seg.blob, x, segmentBaseline - seg.blobBaseline, paint);
+                x += seg.width;
+            }
+        } finally {
+            paint.setShader(null);
+        }
+    }
+
+    private float centeredBaseline(float centerY) {
         float fallbackTop = -fallbackAscent + fallbackShift;
         float fallbackBottom = fallbackDescent + fallbackShift;
         float top = fallback == null ? -ascent : Math.min(-ascent, fallbackTop);
         float bottom = fallback == null ? primaryDescent : Math.max(primaryDescent, fallbackBottom);
-        float baseline = centerY - (top + bottom) * 0.5F;
-        renderText(canvas, text, x, baseline, color, shadow);
+        return centerY - (top + bottom) * 0.5F;
+    }
+
+    public static void drawWithOutlines(Canvas canvas, Runnable draw) {
+        Canvas previous = outlineCanvas;
+        outlineCanvas = canvas;
+        try {
+            draw.run();
+        } finally {
+            outlineCanvas = previous;
+        }
     }
 
     private void renderText(Canvas canvas, String text, float x, float y, int color, boolean shadow) {
@@ -88,14 +119,23 @@ public class SkiaFont {
         float baseline = y;
 
         for (FontCache.Segment seg : record.segments) {
-            if (seg.blob() != null) {
-                int rgb = seg.color() == FontCache.BASE_COLOR ? baseColor & 0xFFFFFF : seg.color();
-                paint.setColor(shadow ? (alpha << 24) : (alpha << 24) | rgb);
+            int rgb = seg.color == FontCache.BASE_COLOR ? baseColor & 0xFFFFFF : seg.color;
+            paint.setColor(shadow ? (alpha << 24) : (alpha << 24) | rgb);
 
-                canvas.drawTextBlob(seg.blob(), offsetX,
-                        baseline - seg.blobBaseline() + (seg.fallback() ? fallbackShift : 0), paint);
+            float segmentBaseline = baseline + (seg.fallback ? fallbackShift : 0);
+            Path outline = canvas == outlineCanvas ? seg.outline(this) : null;
+            if (outline != null) {
+                canvas.save();
+                try {
+                    canvas.translate(offsetX, segmentBaseline);
+                    canvas.drawPath(outline, paint);
+                } finally {
+                    canvas.restore();
+                }
+            } else {
+                canvas.drawTextBlob(seg.blob, offsetX, segmentBaseline - seg.blobBaseline, paint);
             }
-            offsetX += seg.width();
+            offsetX += seg.width;
         }
     }
 

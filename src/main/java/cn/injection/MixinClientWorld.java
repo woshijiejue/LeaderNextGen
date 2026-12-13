@@ -3,6 +3,7 @@ package cn.injection;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.Util;
 import cn.leader.util.render.Atmosphere;
+import cn.leader.util.render.RaindropTheme;
 import cn.leader.module.impl.visual.WaterFilm;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
@@ -33,7 +34,8 @@ public class MixinClientWorld implements IMinecraft {
         leaderGroundRipples = Atmosphere.groundRipples() && (leaderRainSplashes || original > 0);
         leaderRipplesThisTick = 0;
         leaderRainSamplesThisTick = 0;
-        return leaderRainSplashes ? strength : original;
+        if (!leaderRainSplashes) return original;
+        return RaindropTheme.weather() ? strength * 0.93F * (float) Math.sqrt(RaindropTheme.density()) : strength;
     }
 
     @ModifyExpressionValue(method = "tickWeatherEffects", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/ClientLevel;getPrecipitationAt(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/biome/Biome$Precipitation;"))
@@ -44,9 +46,10 @@ public class MixinClientWorld implements IMinecraft {
     @WrapOperation(method = "tickWeatherEffects", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/ClientLevel;addParticle(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V"))
     private void rippleOnImpact(ClientLevel level, ParticleOptions particle, double x, double y, double z,
                                 double vx, double vy, double vz, Operation<Void> original) {
-        original.call(level, particle, x, y, z, vx, vy, vz);
+        boolean lightRain = leaderRainSplashes && RaindropTheme.weather() && particle == ParticleTypes.RAIN;
+        if (!lightRain || level.getRandom().nextInt(4) == 0) original.call(level, particle, x, y, z, vx, vy, vz);
         if (!leaderGroundRipples || particle != ParticleTypes.RAIN || leaderRainSamplesThisTick++ >= 28
-                || leaderRipplesThisTick >= 9) return;
+                || leaderRipplesThisTick >= (lightRain ? 3 : 9)) return;
         var film = instance.getModuleManager().getModule(WaterFilm.class);
         if (film.rainImpact(level, x, y, z)) leaderRipplesThisTick++;
     }

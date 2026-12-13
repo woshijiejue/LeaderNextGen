@@ -182,9 +182,11 @@ void main() {
     vec3 sky = mix(toLinear(FogColor.rgb), toLinear(FilmSky.rgb), skyWeight);
     vec3 ambient = ground * mix(0.40, 0.82, surfaceLight.y);
     vec3 reflected = mix(ambient, sky, skyAccess * smoothstep(-0.03, 0.18, upward));
-    if (fresnel > 0.032 && upward > 0.01) {
+    float raindrop = FilmLightColor.w;
+    if (fresnel > mix(0.032, 0.019, raindrop) && upward > 0.01) {
         vec4 hit = traceReflection(reflectedRay, up, screen);
         reflected = mix(reflected, hit.rgb, hit.a);
+        fresnel += min(max(0.82 - fresnel, 0.0), 0.25 * hit.a * raindrop);
     }
     // Keep the reflection's light and dark shapes while muting its color in rain.
     reflected = mix(reflected, dot(reflected, LUMINANCE) * OVERCAST_TONE, rain * 0.72);

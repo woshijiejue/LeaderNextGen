@@ -7,6 +7,8 @@ import cn.leader.module.impl.visual.ESP;
 import cn.leader.module.impl.visual.NoHurtCam;
 import cn.leader.ui.menu.BailuMenuScreen;
 import cn.leader.util.IMinecraft;
+import cn.leader.util.render.RaindropGlow;
+import cn.leader.util.render.RaindropTheme;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -45,6 +47,16 @@ public abstract class MixinGameRenderer implements IMinecraft {
     @Inject(method = "renderLevel", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V", shift = At.Shift.AFTER))
     private void renderWorld(DeltaTracker tickCounter, CallbackInfo ci) {
         instance.getEventManager().call(new Render3DEvent(new PoseStack(), tickCounter.getGameTimeDeltaPartialTick(true)));
+    }
+
+    @Inject(method = "renderLevel", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V",
+            shift = At.Shift.AFTER))
+    private void leaderGlowHand(DeltaTracker tickCounter, CallbackInfo ci) {
+        if (RaindropTheme.playerGlow() && mc.options.getCameraType().isFirstPerson() && !mc.gui.hud.isHidden()
+                && mc.player != null && !mc.player.isSpectator() && mc.getCameraEntity() == mc.player) {
+            RaindropGlow.hand(((GameRenderer) (Object) this).mainRenderTarget());
+        }
     }
 
     @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/render/GuiRenderer;render()V"))

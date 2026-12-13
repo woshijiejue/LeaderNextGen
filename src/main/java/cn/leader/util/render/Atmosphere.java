@@ -22,7 +22,7 @@ public final class Atmosphere {
         var client = Client.instance;
         var manager = client == null ? null : client.getModuleManager();
         var effects = manager == null ? null : manager.getModule(RainEffects.class);
-        return effects != null && effects.isEnabled() && effects.rainScene.getValue();
+        return RaindropTheme.active() || effects != null && effects.isEnabled() && effects.rainScene.getValue();
     }
 
     public static boolean smoothCamera() {
@@ -46,12 +46,13 @@ public final class Atmosphere {
         var client = Client.instance;
         var manager = client == null ? null : client.getModuleManager();
         var effects = manager == null ? null : manager.getModule(RainEffects.class);
-        if (effects == null || !effects.isEnabled() || !effects.rainScene.getValue()) return 0;
+        boolean raindrop = RaindropTheme.weather();
+        if (!raindrop && (effects == null || !effects.isEnabled() || !effects.rainScene.getValue())) return 0;
         var weather = manager.getModule(WorldTweaks.class);
         if (weather != null && weather.isEnabled() && !weather.weather.is("Normal")) {
             return weather.weather.is("Rain") ? weather.intensity.getValue() : 0;
         }
-        return Math.max(0.62F, original);
+        return Math.max(raindrop ? 0.78F : 0.62F, original);
     }
 
     public static void glass(Canvas canvas, float x, float y, float width, float height, float radius, float alpha) {

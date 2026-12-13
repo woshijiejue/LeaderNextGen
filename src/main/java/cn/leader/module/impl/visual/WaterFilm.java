@@ -1,13 +1,12 @@
 package cn.leader.module.impl.visual;
 
-import cn.leader.event.base.annotation.EventTarget;
-import cn.leader.event.impl.UpdateEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.NumberValue;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.render.Atmosphere;
+import cn.leader.util.render.RaindropTheme;
 import com.mojang.blaze3d.PrimitiveTopology;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
@@ -104,7 +103,16 @@ public final class WaterFilm extends Module implements IMinecraft {
     }
 
     public boolean rainImpacts() {
-        return isEnabled() && rainImpacts.getValue();
+        return active() && rainImpacts.getValue();
+    }
+
+    private boolean active() {
+        return isEnabled() || RaindropTheme.wetGround();
+    }
+
+    private float renderRange() {
+        // Limit the implicit pass to the area around the camera. The standalone module keeps its full range.
+        return isEnabled() ? range.getValue() : 14F;
     }
 
     public boolean rainImpact(ClientLevel level, double x, double y, double z) {
@@ -117,6 +125,10 @@ public final class WaterFilm extends Module implements IMinecraft {
 
     @Override
     public void onDisable() {
+        if (!RaindropTheme.wetGround()) reset();
+    }
+
+    private void reset() {
         close();
         lastLevel = null;
         lastCenter = null;
@@ -131,11 +143,14 @@ public final class WaterFilm extends Module implements IMinecraft {
         loggedRenderFailure = false;
     }
 
-    @EventTarget
-    public void onUpdate(UpdateEvent event) {
+    public void tick() {
         var player = mc.player;
         var level = mc.level;
-        if (player == null || level == null) return;
+        if (!active() || player == null || level == null) {
+            if (lastLevel != null || sceneCopy != null) reset();
+            return;
+        }
+        if (mc.isPaused()) return;
         if (level != lastLevel) {
             lastLevel = level;
             lastCenter = null;
@@ -145,7 +160,7 @@ public final class WaterFilm extends Module implements IMinecraft {
         }
         BlockPos center = player.blockPosition();
         int tick = player.tickCount;
-        int radius = range.getValue().intValue();
+        int radius = (int) renderRange();
         if (lastCenter == null || radius != lastRange || tick - lastScan >= 12
                 || Math.abs(center.getX() - lastCenter.getX()) >= 4
                 || Math.abs(center.getZ() - lastCenter.getZ()) >= 4
@@ -269,7 +284,7 @@ public final class WaterFilm extends Module implements IMinecraft {
     }
 
     public void render(LevelTerrainRenderContext context) {
-        if (surfaces.isEmpty() || mc.level != lastLevel || mc.player == null) return;
+        if (!active() || surfaces.isEmpty() || mc.level != lastLevel || mc.player == null) return;
         try {
             drawWater(context.levelState(), mc.gameRenderer.mainRenderTarget());
         } catch (RuntimeException error) {
@@ -301,7 +316,7 @@ public final class WaterFilm extends Module implements IMinecraft {
 
     private void drawWater(LevelRenderState state, RenderTarget target) {
         Vec3 eye = state.cameraRenderState.pos;
-        float radius = range.getValue();
+        float radius = renderRange();
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(true);
         List<Wave> waves = activeWaves(mc.player.tickCount, partial);
         Map<AABB, Integer> waveSlots = assignWaves(waves);
@@ -416,16 +431,18 @@ public final class WaterFilm extends Module implements IMinecraft {
         int lightColor = day ? ARGB.srgbLerp(ARGB.alphaFloat(sky.sunriseAndSunsetColor),
                 0xFFFFF4DE, sky.sunriseAndSunsetColor) : 0xFFB8C9FF;
         float intensity = hasSun ? (day ? 1.3F : 0.20F) * (1F - rain * 0.86F) : 0F;
+        boolean cinematic = RaindropTheme.wetGround();
+        int skyColor = cinematic && rain > 0F ? RaindropTheme.SKY : sky.skyColor;
         float phase = (Math.floorMod(state.gameTime, 2400) + partial) * Mth.TWO_PI / 2400F;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             Std140Builder data = Std140Builder.onStack(stack, WAVE_UNIFORM_BYTES)
-                    .putVec4(opacity.getValue(), range.getValue(), phase, device.isZZeroToOne() ? 1F : 0F)
+                    .putVec4(isEnabled() ? opacity.getValue() : 0.78F, renderRange(), phase, device.isZZeroToOne() ? 1F : 0F)
                     .putVec4((float) (eye.x - Math.floor(eye.x / 64D) * 64D),
                             (float) (eye.z - Math.floor(eye.z / 64D) * 64D),
                             (float) (mc.player.getX() - eye.x), (float) (mc.player.getZ() - eye.z))
                     .putVec4(-Mth.sin(angle), Mth.cos(angle), 0F, intensity)
-                    .putVec4(ARGB.redFloat(lightColor), ARGB.greenFloat(lightColor), ARGB.blueFloat(lightColor), 0F)
-                    .putVec4(ARGB.redFloat(sky.skyColor), ARGB.greenFloat(sky.skyColor), ARGB.blueFloat(sky.skyColor), rain);
+                    .putVec4(ARGB.redFloat(lightColor), ARGB.greenFloat(lightColor), ARGB.blueFloat(lightColor), cinematic ? 1F : 0F)
+                    .putVec4(ARGB.redFloat(skyColor), ARGB.greenFloat(skyColor), ARGB.blueFloat(skyColor), rain);
             for (Wave wave : waves) {
                 Impact impact = wave.impact();
                 data.putVec4((float) (impact.x() - eye.x), (float) (impact.z() - eye.z), wave.front(), 1F / wave.spread())

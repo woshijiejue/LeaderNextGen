@@ -1,0 +1,6 @@
+{
+  "providers": [
+    { "type": "ttf", "file": "leadernextgen:poppins_semibold.ttf", "size": 9.5, "oversample": 4.0, "shift": [0.0, 0.0] },
+    { "type": "reference", "id": "leadernextgen:music" }
+  ]
+}

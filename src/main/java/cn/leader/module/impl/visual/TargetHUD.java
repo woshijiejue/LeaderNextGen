@@ -7,12 +7,17 @@ import cn.leader.module.value.impl.ModeValue;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.ui.hud.ColdMist;
 import cn.leader.ui.hud.Drag;
+import cn.leader.ui.hud.RaindropGlass;
+import cn.leader.util.render.ColorUtil;
 import cn.leader.util.animation.Easing;
 import cn.leader.util.animation.EasingAnimation;
 import cn.leader.util.render.Fonts;
+import cn.leader.util.render.MonolithTheme;
+import cn.leader.util.render.RaindropTheme;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
 import cn.leader.util.render.TerrainTheme;
+import cn.leader.util.render.VioletTheme;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.ChatScreen;
@@ -27,7 +32,8 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.skija.Canvas;
 
 public final class TargetHUD extends Drag {
-    private final ModeValue style = new ModeValue("Style", "Classic", () -> !TerrainTheme.active(), "Classic", "Minimal", "Cold Mist");
+    private final ModeValue style = new ModeValue("Style", MonolithTheme.NAME, () -> !TerrainTheme.active(),
+            MonolithTheme.NAME, "Classic", "Minimal", "Cold Mist", VioletTheme.NAME);
     private final BoolValue healthBar = new BoolValue("Health Bar", true, this::detailedStyle);
     private final BoolValue showDistance = new BoolValue("Distance", true, this::detailedStyle);
     private final BoolValue showArmor = new BoolValue("Armor", true, this::detailedStyle);
@@ -43,13 +49,14 @@ public final class TargetHUD extends Drag {
     public TargetHUD() {
         super("TargetHUD");
         setDescription("Target information overlay");
-        percentX = 0.55F;
-        percentY = 0.6F;
+        percentX = 0.435F;
+        percentY = 0.43F;
         setEnabled(true);
     }
 
     private boolean detailedStyle() {
-        return TerrainTheme.active() || style.is("Classic");
+        return TerrainTheme.active() || MonolithTheme.hudStyle() || style.is(MonolithTheme.NAME)
+                || (!VioletTheme.hudStyle() && style.is("Classic"));
     }
 
     @Override
@@ -61,9 +68,12 @@ public final class TargetHUD extends Drag {
         }
 
         boolean terrain = TerrainTheme.active();
-        boolean coldMist = ColdMist.hudStyle() || style.is("Cold Mist");
+        boolean raindrop = RaindropTheme.active();
+        boolean violet = !terrain && !raindrop && (VioletTheme.hudStyle() || style.is(VioletTheme.NAME));
+        boolean monolith = !terrain && !raindrop && !violet && (MonolithTheme.hudStyle() || style.is(MonolithTheme.NAME));
+        boolean coldMist = !terrain && !violet && !monolith && (ColdMist.hudStyle() || style.is("Cold Mist"));
         LivingEntity target = getModule(KillAura.class).getTarget();
-        if (target == null && coldMist && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit
+        if (target == null && (coldMist || violet || monolith) && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit
                 && hit.getEntity() instanceof LivingEntity hovered) target = hovered;
         if (target == null && mc.gui.screen() instanceof ChatScreen) target = mc.player;
 
@@ -83,6 +93,18 @@ public final class TargetHUD extends Drag {
         }
 
         LivingEntity entity = lastTarget;
+        if (raindrop) {
+            renderRaindrop(canvas, entity, alpha);
+            return;
+        }
+        if (violet) {
+            renderViolet(canvas, entity, alpha);
+            return;
+        }
+        if (monolith) {
+            renderMonolith(canvas, entity, alpha);
+            return;
+        }
         if (coldMist && !terrain) {
             renderColdMist(canvas, entity, alpha);
             return;
@@ -185,6 +207,79 @@ public final class TargetHUD extends Drag {
         canvas.restore();
     }
 
+    private void renderMonolith(Canvas canvas, LivingEntity entity, float alpha) {
+        boolean equipment = showEquipment.getValue();
+        int avatar = 26;
+        int slotSize = 12;
+        float pad = 7F;
+        width = equipment ? 196F : 148F;
+        height = 44F;
+        fitToScreen();
+        float x = renderX;
+        float y = renderY;
+
+        if (background.getValue()) {
+            MonolithTheme.panel(canvas, x, y, width, height, alpha, true);
+        }
+
+        float avatarX = x + pad;
+        float avatarY = y + (height - avatar) / 2F + 0.5F;
+        SkiaRender.roundRect(canvas, avatarX, avatarY, avatar, avatar, MonolithTheme.CONTROL_RADIUS,
+                SkiaRender.alpha(MonolithTheme.SURFACE_ALT, alpha));
+        SkiaRender.roundRectOutline(canvas, avatarX - 0.35F, avatarY - 0.35F, avatar + 0.7F, avatar + 0.7F,
+                MonolithTheme.CONTROL_RADIUS, 0.7F, SkiaRender.alpha(MonolithTheme.BORDER_STRONG, alpha));
+        drawHead(canvas, entity, avatarX, avatarY, avatar, alpha);
+
+        float textX = avatarX + avatar + 7F;
+        float equipmentX = x + width - pad - (4 * slotSize + 6);
+        float textRight = equipment ? equipmentX - 6F : x + width - pad;
+
+        SkiaFont nameFont = MonolithTheme.semibold(8.8F);
+        SkiaFont monoFont = MonolithTheme.mono(6.8F);
+        SkiaFont hpFont = MonolithTheme.monoBold(7.2F);
+
+        String distance = showDistance.getValue()
+                ? String.format(java.util.Locale.ROOT, "%.1fm", mc.player.distanceTo(entity)) : "";
+        float distW = distance.isEmpty() ? 0F : monoFont.getStringWidth(distance) + 4F;
+        String name = MonolithTheme.fit(nameFont, entity.getName().getString(), Math.max(20F, textRight - textX - distW));
+        nameFont.drawStringCenteredY(canvas, name, textX, avatarY + 5.5F,
+                SkiaRender.alpha(MonolithTheme.TEXT, alpha), false);
+        if (!distance.isEmpty()) {
+            monoFont.drawStringCenteredY(canvas, distance, textRight - monoFont.getStringWidth(distance),
+                    avatarY + 5.5F, SkiaRender.alpha(MonolithTheme.SUBTLE, alpha), false);
+        }
+
+        float health = Math.max(0F, entity.getHealth());
+        String hpText = String.format(java.util.Locale.ROOT, "%.1f HP", health);
+        hpFont.drawStringCenteredY(canvas, hpText, textX, avatarY + 15.5F,
+                SkiaRender.alpha(MonolithTheme.ACCENT, alpha), false);
+        if (showArmor.getValue()) {
+            String armorText = entity.getArmorValue() + " ARM";
+            monoFont.drawStringCenteredY(canvas, armorText, textX + hpFont.getStringWidth(hpText) + 5F,
+                    avatarY + 15.5F, SkiaRender.alpha(MonolithTheme.MUTED, alpha), false);
+        }
+
+        if (healthBar.getValue()) {
+            float barY = avatarY + avatar - 3.5F;
+            float barW = Math.max(12F, textRight - textX);
+            float barH = 3.0F;
+            float ratio = Math.clamp(health / Math.max(1F, entity.getMaxHealth()), 0F, 1F);
+            healthAnimation.run(ratio);
+            float animated = Math.clamp((float) healthAnimation.getValue(), 0F, 1F);
+            SkiaRender.roundRect(canvas, textX, barY, barW, barH, barH / 2F, SkiaRender.alpha(MonolithTheme.TRACK, alpha));
+            MonolithTheme.spectrum(canvas, textX, barY, barW * animated, barH, alpha);
+            if (showAbsorption.getValue() && entity.getAbsorptionAmount() > 0F) {
+                float abs = Math.min(1F, entity.getAbsorptionAmount() / Math.max(1F, entity.getMaxHealth()));
+                SkiaRender.rect(canvas, textRight - barW * abs, barY - 1.5F, barW * abs, 1.0F,
+                        SkiaRender.alpha(MonolithTheme.WARNING, alpha));
+            }
+        }
+
+        if (equipment) {
+            drawEquipmentSlots(entity, canvas, equipmentX, avatarY + (avatar - slotSize) / 2F, slotSize, alpha);
+        }
+    }
+
     private void renderMinimal(Canvas canvas, LivingEntity entity, float alpha) {
         width = 164.0F;
         height = 42.0F;
@@ -225,6 +320,67 @@ public final class TargetHUD extends Drag {
         }
     }
 
+    private void renderViolet(Canvas canvas, LivingEntity entity, float alpha) {
+        width = Math.min(170F, mc.getWindow().getGuiScaledWidth());
+        height = 45F;
+        fitToScreen();
+        float x = renderX;
+        float y = renderY;
+        VioletTheme.panel(canvas, x, y, width, height, alpha);
+        SkiaRender.rect(canvas, x + 7F, y + 6F, 32F, 32F, SkiaRender.alpha(0x66212329, alpha));
+        drawHead(canvas, entity, x + 7F, y + 6F, 32, alpha);
+
+        float right = x + width - 8F;
+        float ratio = Math.clamp(entity.getHealth() / Math.max(1F, entity.getMaxHealth()), 0F, 1F);
+        String health = Math.round(ratio * 100F) + "%";
+        SkiaFont nameFont = VioletTheme.semibold(10.5F);
+        SkiaFont numberFont = VioletTheme.font(6.5F);
+        String name = entity.getName().getString();
+        float barX = x + 45F;
+        float barWidth = right - barX;
+        nameFont.drawStringCenteredY(canvas, VioletTheme.fit(nameFont, name, barWidth), barX, y + 14F,
+                SkiaRender.alpha(VioletTheme.TEXT, alpha), false);
+        numberFont.drawStringCenteredY(canvas, health, right - numberFont.getStringWidth(health), y + 25F,
+                SkiaRender.alpha(VioletTheme.TEXT, alpha), false);
+
+        healthAnimation.run(ratio);
+        float fill = barWidth * Math.clamp((float) healthAnimation.getValue(), 0F, 1F);
+        int accent = VioletTheme.accent(0);
+        SkiaRender.roundRect(canvas, barX, y + 31.5F, barWidth, 6F, 3F, SkiaRender.alpha(0x95202026, alpha));
+        if (fill > 0.1F) {
+            SkiaRender.horizontalGradient(canvas, barX, y + 31.5F, fill, 6F, Math.min(3F, fill / 2F),
+                    SkiaRender.alpha(VioletTheme.shade(accent, 0.52F), alpha), SkiaRender.alpha(accent, alpha));
+        }
+    }
+
+    private void renderRaindrop(Canvas canvas, LivingEntity entity, float alpha) {
+        var nameFont = Fonts.medium(7F);
+        var numberFont = Fonts.medium(6.4F);
+        String name = trim(nameFont, entity.getName().getString(), 74F);
+        float hp = Math.max(0F, entity.getHealth());
+        String number = String.format(java.util.Locale.ROOT, "%.1f", hp);
+        float hpWidth = numberFont.getStringWidth(number);
+        width = Math.max(91F, nameFont.getStringWidth(name) + hpWidth + 40F);
+        height = 23F;
+        fitToScreen();
+        float x = renderX + 24F;
+        float right = renderX + width - 6F;
+        healthAnimation.run(Math.clamp(hp / Math.max(1F, entity.getMaxHealth()), 0F, 1F));
+        float fraction = Math.clamp((float) healthAnimation.getValue(), 0F, 1F);
+        int hpColor = fraction > 0.5F
+                ? ColorUtil.interpolate(RaindropGlass.GOLD, RaindropGlass.MINT, (fraction - 0.5F) * 2F)
+                : ColorUtil.interpolate(RaindropGlass.ROSE, RaindropGlass.GOLD, fraction * 2F);
+        if (background.getValue()) ColdMist.panel(canvas, renderX, renderY, width, height, alpha);
+        drawHead(canvas, entity, renderX + 4F, renderY + 4F, 15, alpha);
+        nameFont.drawStringCenteredY(canvas, name, x, renderY + 10.5F, SkiaRender.alpha(RaindropGlass.TEXT, alpha), false);
+        numberFont.drawStringCenteredY(canvas, number, right - hpWidth, renderY + 10.5F, SkiaRender.alpha(hpColor, alpha), false);
+        if (healthBar.getValue()) {
+            int barColor = RaindropTheme.ACCENT;
+            SkiaRender.rect(canvas, x, renderY + 17F, right - x, 0.8F, SkiaRender.alpha(barColor, alpha * 0.20F));
+            SkiaRender.rect(canvas, x, renderY + 17F, (right - x) * fraction, 0.8F, SkiaRender.alpha(barColor, alpha));
+        }
+    }
+
     private void renderColdMist(Canvas canvas, LivingEntity entity, float alpha) {
         width = 111F;
         height = 25F;
@@ -262,7 +418,13 @@ public final class TargetHUD extends Drag {
             GuiGraphicsExtractor graphics = new GuiGraphicsExtractor(mc,
                     ((GuiAccessor) (Object) mc.gui).clientbase$getGuiRenderState(), guiWidth, guiHeight);
             int tint = (Math.round(Math.max(0.0F, Math.min(1.0F, alpha)) * 255.0F) << 24) | 0xFFFFFF;
-            PlayerFaceExtractor.extractRenderState(graphics, skin, Math.round(x), Math.round(y), size, tint);
+            graphics.pose().pushMatrix();
+            try {
+                graphics.pose().scale(drawingScale());
+                PlayerFaceExtractor.extractRenderState(graphics, skin, Math.round(x), Math.round(y), size, tint);
+            } finally {
+                graphics.pose().popMatrix();
+            }
             return;
         }
 
@@ -283,11 +445,11 @@ public final class TargetHUD extends Drag {
 
         for (int i = 0; i < slots.length; i++) {
             float slotX = x + i * (size + 2F);
-            float radius = size == 16 ? 3F : 2F;
+            float radius = size == 16 ? 3F : 1.5F;
             SkiaRender.roundRect(canvas, slotX, y, size, size, radius,
-                    SkiaRender.alpha(0xFF08090C, 0.25F * alpha));
+                    SkiaRender.alpha(MonolithTheme.active() ? MonolithTheme.SURFACE_ALT : 0xFF08090C, (MonolithTheme.active() ? 0.9F : 0.25F) * alpha));
             SkiaRender.roundRectOutline(canvas, slotX, y, size, size, radius, 0.5F,
-                    SkiaRender.alpha(0xFFFFFFFF, 0.10F * alpha));
+                    SkiaRender.alpha(MonolithTheme.active() ? MonolithTheme.BORDER : 0xFFFFFFFF, (MonolithTheme.active() ? 1F : 0.10F) * alpha));
             ItemStack item = entity.getItemBySlot(slots[i]);
             if (!item.isEmpty()) {
                 int itemX = Math.round(slotX);

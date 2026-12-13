@@ -10,6 +10,8 @@ import cn.leader.util.IMinecraft;
 import cn.leader.util.player.MovementUtil;
 import net.minecraft.util.Mth;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Random;
 
 public class RotationManager implements IMinecraft {
@@ -26,9 +28,12 @@ public class RotationManager implements IMinecraft {
     private static MovementCorrection correctMovement = MovementCorrection.None;
     private static float rotationSpeed = INSTANT;
     private static SmoothMode smoothMode = SmoothMode.LINEAR;
-    private static Priority priority = Priority.MEDIUM;
-    private static int requestTicks;
-    private static Object owner;
+    private record Request(Object owner, float[] angles, float speed, MovementCorrection correction,
+                           SmoothMode mode, Priority priority) {}
+
+    private final List<Request> requests = new ArrayList<>();
+    private Request active;
+    private Float inputYaw;
 
     private static final Random DOT_RANDOM = new Random();
 
@@ -78,52 +83,39 @@ public class RotationManager implements IMinecraft {
     public void request(Object requester, float[] rotations, float speedPerTick, MovementCorrection correction,
                         SmoothMode mode, Priority level) {
         if (rotations == null) return;
-        if (requestTicks > 0 && level.ordinal() < priority.ordinal()) return;
-
-        owner = requester;
-        targetRotations = new float[]{Mth.wrapDegrees(rotations[0]), Mth.clamp(rotations[1], -90.0F, 90.0F)};
-        rotationSpeed = speedPerTick <= 0.0F ? INSTANT : Math.min(speedPerTick, INSTANT);
-        correctMovement = correction;
-        smoothMode = mode == null ? SmoothMode.LINEAR : mode;
-        priority = level == null ? Priority.MEDIUM : level;
-        requestTicks = 2;
+        clearRequest(requester);
+        requests.add(new Request(requester,
+                new float[]{Mth.wrapDegrees(rotations[0]), Mth.clamp(rotations[1], -90.0F, 90.0F)},
+                speedPerTick <= 0.0F ? INSTANT : Math.min(speedPerTick, INSTANT),
+                correction, mode == null ? SmoothMode.LINEAR : mode,
+                level == null ? Priority.MEDIUM : level));
     }
 
-    public void snap(Object requester, float[] rotations, MovementCorrection correction) {
-        request(requester, rotations, INSTANT, correction);
-    }
-
-    public boolean refineInstantRequest(Object requester, float yaw, float pitch) {
-        if (requester == null || owner != requester || !isActive() || !isInstant()) return false;
-        targetRotations = new float[]{Mth.wrapDegrees(yaw), Mth.clamp(pitch, -90F, 90F)};
-        currentRotations = targetRotations;
-        return true;
-    }
-
-    public void clearRequest() {
-        requestTicks = 0;
-        owner = null;
-        correctMovement = MovementCorrection.None;
-        smoothMode = SmoothMode.LINEAR;
-        priority = Priority.MEDIUM;
+    public boolean isActiveFor(Object requester) {
+        return requester != null && isActive() && active.owner() == requester;
     }
 
     public void clearRequest(Object requester) {
-        if (requester != null && owner != null && owner != requester) return;
-        clearRequest();
+        // Withdraw only the pending request. Movement and packets still use the committed rotation.
+        requests.removeIf(request -> request.owner() == requester);
     }
 
     @EventTarget
     public void onWorld(WorldEvent event) {
+        requests.clear();
+        active = null;
+        inputYaw = null;
+        correctMovement = MovementCorrection.None;
         resetSentYaw();
     }
 
     public boolean isActive() {
-        return requestTicks > 0 && mc.player != null;
+        return active != null && mc.player != null;
     }
 
     public float getMovementYaw(float yaw) {
-        return isActive() && correctMovement != MovementCorrection.None ? currentRotations[0] : yaw;
+        if (!isActive() || correctMovement == MovementCorrection.None) return yaw;
+        return inputYaw != null ? inputYaw : currentRotations[0];
     }
 
     public boolean isInstant() {
@@ -137,19 +129,28 @@ public class RotationManager implements IMinecraft {
     @EventTarget
     @EventPriority(999)
     public void onUpdate(UpdateEvent event) {
+        inputYaw = null;
+        active = null;
+        if (!event.isCancelled() && mc.player != null) {
+            for (Request request : requests) {
+                if (active == null || request.priority().compareTo(active.priority()) > 0) {
+                    active = request;
+                }
+            }
+        }
+        requests.clear();
         if (mc.player == null) return;
 
-        float[] previous = currentRotations;
-
-        if (requestTicks > 0) {
-            currentRotations = step(currentRotations, targetRotations, rotationSpeed, smoothMode);
+        lastRotations = currentRotations;
+        if (active != null) {
+            targetRotations = active.angles();
+            rotationSpeed = active.speed();
+            correctMovement = active.correction();
+            currentRotations = step(currentRotations, targetRotations, rotationSpeed, active.mode());
         } else {
             currentRotations = new float[]{mc.player.getYRot(), mc.player.getXRot()};
             correctMovement = MovementCorrection.None;
         }
-
-        lastRotations = previous;
-        requestTicks = Math.max(0, requestTicks - 1);
     }
 
     private static float[] step(float[] from, float[] to, float maxStep, SmoothMode mode) {
@@ -238,9 +239,12 @@ public class RotationManager implements IMinecraft {
     @EventTarget
     @EventPriority(999)
     public void onMoveInput(MoveInputEvent event) {
-        if (mc.player == null || !isActive() || correctMovement != MovementCorrection.Silent) return;
-
-        MovementUtil.fixMovement(event, currentRotations[0]);
+        if (mc.player == null || !isActive()) return;
+        // Keep the input yaw for the entire movement step.
+        inputYaw = currentRotations[0];
+        if (correctMovement == MovementCorrection.Silent || correctMovement == MovementCorrection.SilentContinuous) {
+            MovementUtil.fixMovement(event, inputYaw);
+        }
     }
 
     @EventTarget

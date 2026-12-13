@@ -7,6 +7,8 @@ public final class Backdrop {
     private Image blurred;
     private int surfaceWidth = -1;
     private int surfaceHeight = -1;
+    private int frameWidth;
+    private int frameHeight;
     private Paint blurPaint;
     private Paint drawPaint;
     private float sigmaX;
@@ -17,15 +19,22 @@ public final class Backdrop {
     }
 
     public void capture(Skia skia, int downsample, float radiusX, float radiusY) {
-        release();
-        if (skia.surface == null || skia.context == null) return;
+        capture(skia.surface, skia.context, downsample, radiusX, radiusY);
+    }
 
-        int width = Math.max(1, skia.getWidth() / downsample);
-        int height = Math.max(1, skia.getHeight() / downsample);
+    void capture(Surface source, DirectContext context, int downsample, float radiusX, float radiusY) {
+        release();
+        if (source == null) return;
+
+        frameWidth = source.getWidth();
+        frameHeight = source.getHeight();
+        int width = Math.max(1, frameWidth / downsample);
+        int height = Math.max(1, frameHeight / downsample);
 
         if (blurSurface == null || width != surfaceWidth || height != surfaceHeight) {
             if (blurSurface != null) blurSurface.close();
-            blurSurface = Surface.makeRenderTarget(skia.context, false, ImageInfo.makeN32Premul(width, height));
+            blurSurface = context == null ? Surface.makeRasterN32Premul(width, height)
+                    : Surface.makeRenderTarget(context, false, ImageInfo.makeN32Premul(width, height));
             surfaceWidth = width;
             surfaceHeight = height;
         }
@@ -42,7 +51,7 @@ public final class Backdrop {
             sigmaX = nextSigmaX;
             sigmaY = nextSigmaY;
         }
-        try (Image frame = skia.surface.makeImageSnapshot()) {
+        try (Image frame = source.makeImageSnapshot()) {
             Canvas canvas = blurSurface.getCanvas();
             canvas.drawImageRect(frame, Rect.makeWH(frame.getWidth(), frame.getHeight()), Rect.makeWH(width, height), SamplingMode.LINEAR, blurPaint, true);
         }
@@ -54,19 +63,43 @@ public final class Backdrop {
         return blurred != null;
     }
 
+    /** The caller owns this shader. Its coordinates are framebuffer pixels. */
+    public Shader makeFrameShader() {
+        if (blurred == null) return null;
+        return blurred.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR,
+                Matrix33.makeScale((float) frameWidth / blurred.getWidth(), (float) frameHeight / blurred.getHeight()));
+    }
+
     public void draw(Canvas canvas, float x, float y, float width, float height, float radius, float screenWidth, float screenHeight, float alpha) {
         if (blurred == null) return;
 
-        if (drawPaint == null) drawPaint = new Paint();
         canvas.save();
         try {
             canvas.clipRRect(RRect.makeXYWH(x, y, width, height, radius), ClipMode.INTERSECT, true);
-            drawPaint.setAlphaf(Math.clamp(alpha, 0F, 1F));
-            canvas.drawImageRect(blurred, Rect.makeWH(blurred.getWidth(), blurred.getHeight()),
-                    Rect.makeWH(screenWidth, screenHeight), SamplingMode.LINEAR, drawPaint, true);
+            drawImage(canvas, screenWidth, screenHeight, alpha);
         } finally {
             canvas.restore();
         }
+    }
+
+    // The caller clips the shape first. Sample in framebuffer coordinates even when the UI is scaled or scrolled.
+    public void drawClipped(Canvas canvas, float alpha) {
+        if (blurred == null) return;
+
+        canvas.save();
+        try {
+            canvas.resetMatrix();
+            drawImage(canvas, frameWidth, frameHeight, alpha);
+        } finally {
+            canvas.restore();
+        }
+    }
+
+    private void drawImage(Canvas canvas, float width, float height, float alpha) {
+        if (drawPaint == null) drawPaint = new Paint();
+        drawPaint.setAlphaf(Math.clamp(alpha, 0F, 1F));
+        canvas.drawImageRect(blurred, Rect.makeWH(blurred.getWidth(), blurred.getHeight()),
+                Rect.makeWH(width, height), SamplingMode.LINEAR, drawPaint, true);
     }
 
     public void release() {

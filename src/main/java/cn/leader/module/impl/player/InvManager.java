@@ -133,6 +133,7 @@ public final class InvManager extends Module {
     private ActionState actionState = ActionState.IDLE;
     private InventoryScreen inventoryScreen;
     private boolean instantExecuted;
+    private int swordRetries;
     private InventoryMenu lastObservedSilentMenu;
     private InventoryMenu silentActionMenu;
     private int lastSilentActionTick;
@@ -211,7 +212,10 @@ public final class InvManager extends Module {
             this.inventoryScreen = inventory;
             this.closeTimer.reset();
         }
-        if (newInventory || instantChanged) this.instantExecuted = false;
+        if (newInventory || instantChanged) {
+            this.instantExecuted = false;
+            this.swordRetries = 0;
+        }
 
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             this.offhandRefill = null;
@@ -269,6 +273,12 @@ public final class InvManager extends Module {
 
         if (oncePerScreen && (newInventory || instantChanged)) return;
         if (oncePerScreen && this.instantExecuted) {
+            // Recheck only the reserved slot if a later inventory sync undid the swap.
+            if (this.swordRetries < 2 && canExecuteInventoryAction() && playerMenu.getCarried().isEmpty()
+                    && sortSword()) {
+                this.swordRetries++;
+                return;
+            }
             closeInventoryWhenReady(inventory, playerMenu);
             return;
         }
@@ -281,6 +291,7 @@ public final class InvManager extends Module {
         if (instant && !readyToSort) return;
         if (!finishOffhandRefill(playerMenu) || !playerMenu.getCarried().isEmpty()) return;
 
+        if (instant) sortSword();
         if (this.autoArmor.getValue()) {
             handleArmor();
         }
@@ -289,7 +300,10 @@ public final class InvManager extends Module {
         if (!playerMenu.getCarried().isEmpty()) return;
         handleSwitches(instant);
         handleThrow(instant);
-        if (oncePerScreen) this.instantExecuted = true;
+        if (oncePerScreen) {
+            this.instantExecuted = true;
+            if (sortSword()) return;
+        }
         if (inventory != null && (oncePerScreen || (readyToSort && !this.actionConsumed))) {
             closeInventoryWhenReady(inventory, playerMenu);
         }
@@ -470,22 +484,7 @@ public final class InvManager extends Module {
             }
         }
 
-        if (this.switchSword.getValue()) {
-            int target = this.swordSlot.getValue().intValue() - 1;
-            ItemStack current = inv(target);
-            ItemStack best = bestSword();
-
-            ItemStack specialAxe = bestSpecialAxe();
-            if (specialAxe != null && score(specialAxe) > swordScore(best)) {
-                best = specialAxe;
-            }
-
-            if (best != null && best != current) {
-                if (!current.is(ItemTags.SWORDS) || score(best) > score(current)) {
-                    swapItemTo(target, best);
-                }
-            }
-        }
+        if (!instant) sortSword();
 
         if (this.switchPickaxe.getValue()) {
             int target = this.pickaxeSlot.getValue().intValue() - 1;
@@ -627,8 +626,7 @@ public final class InvManager extends Module {
         }
 
         if (stack.is(ItemTags.SWORDS)) {
-            ItemStack best = InventoryUtils.getBestSword();
-            return best != null && best == stack;
+            return stack == bestSword();
         }
         if (stack.is(ItemTags.PICKAXES)) {
             ItemStack best = InventoryUtils.getBestPickaxe();
@@ -702,11 +700,26 @@ public final class InvManager extends Module {
         swapItemTo(target, found);
     }
 
-    private static ItemStack bestSword() {
-        ItemStack best = null;
-        float bestScore = 0.0F;
+    private boolean sortSword() {
+        if (!this.switchSword.getValue() || !canExecuteInventoryAction()) return false;
+        int target = this.swordSlot.getValue().intValue() - 1;
+        ItemStack current = inv(target);
+        if (!isReplaceable(current)) return false;
+        ItemStack best = bestSword();
+        ItemStack axe = bestSpecialAxe(current);
+        if (axe != null && score(axe) > swordScore(best)) best = axe;
+        if (best == null || best == current) return false;
+        int source = findStackSlot(best);
+        // A direct hotbar SWAP works even if all 36 slots are occupied.
+        return source >= 0 && swap(containerSlot(source), target);
+    }
 
-        for (ItemStack stack : InventoryUtils.getAllItems()) {
+    private ItemStack bestSword() {
+        ItemStack preferred = inv(this.swordSlot.getValue().intValue() - 1);
+        ItemStack best = preferred.is(ItemTags.SWORDS) && ItemUtils.isValidItem(preferred) ? preferred : null;
+        float bestScore = swordScore(best);
+
+        for (ItemStack stack : mc.player.getInventory().getNonEquipmentItems()) {
             if (stack.isEmpty() || !stack.is(ItemTags.SWORDS) || !ItemUtils.isValidItem(stack)) continue;
 
             float score = swordScore(stack);
@@ -733,17 +746,17 @@ public final class InvManager extends Module {
                 : InventoryUtils.getAttackDamage(stack);
     }
 
-    private static ItemStack bestSpecialAxe() {
+    private static ItemStack bestSpecialAxe(ItemStack preferred) {
         ItemStack best = null;
         float bestDamage = 0.0F;
 
-        for (ItemStack stack : InventoryUtils.getAllItems()) {
+        for (ItemStack stack : mc.player.getInventory().getNonEquipmentItems()) {
             if (stack.isEmpty() || !stack.is(ItemTags.AXES)) continue;
             if (!ItemUtils.isSharpnessAxe(stack) && !InventoryUtils.isGodAxe(stack)) continue;
             if (!ItemUtils.isValidItem(stack)) continue;
 
             float damage = InventoryUtils.getWeaponScore(stack);
-            if (damage > bestDamage) {
+            if (damage > bestDamage || damage == bestDamage && stack == preferred) {
                 bestDamage = damage;
                 best = stack;
             }
@@ -772,6 +785,8 @@ public final class InvManager extends Module {
 
     private void swapItemTo(int target, ItemStack best) {
         ItemStack current = inv(target);
+        if (isInstant() && this.switchSword.getValue() && target == this.swordSlot.getValue().intValue() - 1
+                && (current.is(ItemTags.SWORDS) || ItemUtils.isSharpnessAxe(current) || InventoryUtils.isGodAxe(current))) return;
         if (!isReplaceable(current)) return;
         if (best == null || best == current) return;
         if (!canExecuteInventoryAction()) return;

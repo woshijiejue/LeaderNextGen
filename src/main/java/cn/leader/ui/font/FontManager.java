@@ -71,7 +71,11 @@ public class FontManager {
     }
 
     private static Typeface load(String file) {
-        String resource = file.equals("MiSans-Normal.ttf") ? "font/misans_normal.ttf" : "fonts/" + file;
+        String resource = switch (file) {
+            case "MiSans-Normal.ttf" -> "font/misans_normal.ttf";
+            case "Poppins-SemiBold.ttf" -> "font/poppins_semibold.ttf";
+            default -> "fonts/" + file;
+        };
         try (InputStream is = SkiaFont.class.getResourceAsStream("/assets/leadernextgen/" + resource)) {
             if (is == null) {
                 throw new IllegalStateException("Font resource not found: " + file);

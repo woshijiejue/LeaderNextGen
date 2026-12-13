@@ -4,6 +4,7 @@ import cn.leader.module.value.impl.BoolValue;
 import cn.leader.ui.clickgui.components.ValueComponent;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
+import cn.leader.util.render.MonolithTheme;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
 import cn.leader.util.render.TerrainTheme;
@@ -27,21 +28,38 @@ public final class BoolComponent extends ValueComponent {
         BoolValue value = (BoolValue) getValue();
         boolean enabled = value.getValue();
         boolean terrain = TerrainTheme.active();
+        boolean monolith = !terrain && MonolithTheme.active();
         float height = terrain ? TERRAIN_HEIGHT : HEIGHT;
         if (hovered(mouseX, mouseY, x, y, width, height)) {
-            SkiaRender.roundRect(canvas, x, y, width, height, 3.0F, SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
+            SkiaRender.roundRect(canvas, x, y, width, height, monolith ? MonolithTheme.CONTROL_RADIUS : 3.0F,
+                    SkiaRender.alpha(monolith ? MonolithTheme.HOVER : 0xFFFFFFFF, (monolith ? 0.65F : 0.035F) * alpha));
         }
 
-        SkiaFont font = Fonts.regular(7.5F);
-        float switchWidth = terrain ? 16.0F : 20.0F;
+        SkiaFont font = monolith ? MonolithTheme.regular(7.5F) : Fonts.regular(7.5F);
+        float switchWidth = terrain ? 16.0F : monolith ? 18.0F : 20.0F;
         float switchX = x + width - switchWidth - 5.0F;
         String labelText = trim(font, value.getName(), switchX - x - 14.0F);
         font.drawStringCenteredY(canvas, labelText, x + 5.0F, y + height / 2.0F,
                 SkiaRender.alpha(terrain ? (enabled ? TerrainTheme.TEXT : TerrainTheme.MUTED)
-                        : (enabled ? 0xFFE9E9EF : 0xFFA8A8B3), alpha), Fonts.shadow());
+                        : monolith ? (enabled ? MonolithTheme.TEXT : MonolithTheme.MUTED)
+                        : (enabled ? 0xFFE9E9EF : 0xFFA8A8B3), alpha), !monolith && Fonts.shadow());
 
-        float switchHeight = terrain ? 7F : 10F;
+        float switchHeight = terrain ? 7F : monolith ? 9F : 10F;
         float switchY = y + (height - switchHeight) / 2.0F;
+        if (monolith) {
+            if (enabled) {
+                MonolithTheme.spectrum(canvas, switchX, switchY, switchWidth, switchHeight, alpha);
+            } else {
+                SkiaRender.roundRect(canvas, switchX, switchY, switchWidth, switchHeight, switchHeight / 2F,
+                        SkiaRender.alpha(MonolithTheme.TRACK, alpha));
+                SkiaRender.roundRectOutline(canvas, switchX + 0.3F, switchY + 0.3F, switchWidth - 0.6F, switchHeight - 0.6F,
+                        switchHeight / 2F - 0.3F, 0.6F, SkiaRender.alpha(MonolithTheme.BORDER_STRONG, alpha));
+            }
+            float knobX = enabled ? switchX + switchWidth - 4.5F : switchX + 4.5F;
+            SkiaRender.circle(canvas, knobX, switchY + switchHeight / 2F, 2.8F,
+                    SkiaRender.alpha(enabled ? MonolithTheme.ACCENT_DARK : MonolithTheme.MUTED, alpha));
+            return lastHeight = height;
+        }
         int accent = terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0);
         int inactive = terrain ? TerrainTheme.EDGE : 0xFF555560;
         SkiaRender.roundRect(canvas, switchX, switchY, switchWidth, switchHeight, switchHeight / 2,

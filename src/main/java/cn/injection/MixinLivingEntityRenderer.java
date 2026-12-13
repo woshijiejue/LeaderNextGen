@@ -5,6 +5,7 @@ import cn.leader.module.impl.visual.RainEffects;
 import cn.leader.module.impl.visual.TargetESP;
 import cn.leader.Client;
 import cn.leader.util.IMinecraft;
+import cn.leader.util.render.RaindropTheme;
 import cn.leader.util.render.WorldPalette;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
@@ -32,9 +33,9 @@ public abstract class MixinLivingEntityRenderer<T extends LivingEntity, S extend
             state.outlineColor = WorldPalette.SLATE;
         }
         var effects = manager.getModule(RainEffects.class);
-        if (entity == mc.player && !mc.options.getCameraType().isFirstPerson()
-                && effects.isEnabled() && effects.playerOutline.getValue()) {
-            state.outlineColor = WorldPalette.MIST;
+        if (entity == mc.player && entity == mc.getCameraEntity() && !mc.options.getCameraType().isFirstPerson()) {
+            if (RaindropTheme.playerGlow()) state.outlineColor = RaindropTheme.OUTLINE;
+            else if (effects.isEnabled() && effects.playerOutline.getValue()) state.outlineColor = WorldPalette.MIST;
         }
     }
 

@@ -26,7 +26,9 @@ public final class MovementUtil implements IMinecraft {
 
     public static double getDirection() {
         if (mc.player == null) return 0;
-        return getDirection(mc.player.getYRot(), mc.player.input.getMoveVector().y, mc.player.input.getMoveVector().x);
+        float yaw = instance.getRotationManager().getMovementYaw(mc.player.getYRot());
+        Vec2 input = mc.player.input.getMoveVector();
+        return Math.toRadians(yaw) - Math.atan2(input.x, input.y);
     }
 
     public static double getDirection(float rotationYaw, double moveForward, double moveStrafing) {
@@ -58,6 +60,16 @@ public final class MovementUtil implements IMinecraft {
         Vec2 input = correctedInput(event.getForward(), event.getStrafe(), delta);
         event.setStrafe(input.x);
         event.setForward(input.y);
+    }
+
+    public static Vec2 rotateInput(float forward, float strafe, float yawDelta) {
+        if (forward == 0F && strafe == 0F) return Vec2.ZERO;
+        double angle = Math.toRadians(yawDelta);
+        double sin = Math.sin(angle);
+        double cos = Math.cos(angle);
+        float x = (float) (strafe * cos - forward * sin);
+        float y = (float) (forward * cos + strafe * sin);
+        return new Vec2(Math.abs(x) < 1.0E-6F ? 0F : x, Math.abs(y) < 1.0E-6F ? 0F : y);
     }
 
     public static int correctedForward(float forward, float strafe, float yawDelta) {

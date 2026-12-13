@@ -7,6 +7,7 @@
     "accessor.EntityAccessor"
   ],
   "client": [
+    "MixinAbstractContainerScreen",
     "MixinBiome",
     "MixinCamera",
     "MixinCameraTeleport",
@@ -15,19 +16,25 @@
     "MixinClientPlayerEntity",
     "MixinClientWorld",
     "MixinCobwebBlock",
+    "MixinContainerScreen",
     "MixinEntity",
     "MixinFogRenderer",
     "MixinGameRenderer",
     "MixinGui",
     "MixinHud",
+    "MixinInventoryScreen",
+    "MixinItemInHandRenderer",
     "MixinKeyboard",
     "MixinKeyboardInput",
+    "MixinLevelRenderer",
     "MixinLivingEntity",
     "MixinLivingEntityRenderer",
     "MixinMinecraftClient",
+    "MixinMinecraftSession",
     "MixinMouse",
     "MixinMultiPlayerGameMode",
     "MixinNetworkThreadUtils",
+    "MixinServerPackDownloader",
     "MixinWindow",
     "MixinWeatherEffectRenderer",
       "accessor.ClientWorldAccessor",
@@ -35,7 +42,9 @@
       "accessor.LivingEntityAccessor",
     "accessor.MinecraftClientAccessor",
     "accessor.MusicFontAccessor",
-    "accessor.MultiPlayerGameModeAccessor"
+    "accessor.MultiPlayerGameModeAccessor",
+    "accessor.RealmsAvailabilityAccessor",
+    "accessor.RealmsClientAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

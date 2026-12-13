@@ -1,7 +1,9 @@
 package cn.leader.ui.music;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.EncodeHintType;
 import com.google.zxing.common.BitMatrix;
@@ -14,7 +16,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.CookieManager;
-import java.net.HttpCookie;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -23,14 +24,24 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 final class CloudAccount {
-    private static final String API = "https://music.163.com/api/";
+    private static final String ORIGIN = "https://music.163.com";
+    static final URI OFFICIAL_LOGIN = URI.create(ORIGIN + "/login");
+    private static final String API = ORIGIN + "/api/";
+    private static final String ACCOUNT = "w/nuser/account/get";
+    private static final String QR_KEY = "login/qrcode/unikey";
+    private static final String QR_CHECK = "login/qrcode/client/login";
+    private static final List<String> SESSION_COOKIES = List.of("MUSIC_U", "__csrf", "NMTID");
+    private static final Pattern COOKIE_VALUE = Pattern.compile("[\\x21\\x23-\\x2B\\x2D-\\x3A\\x3C-\\x5B\\x5D-\\x7E]{1,12000}");
     private static final ExecutorService STORAGE = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().daemon().name("Leader music session").factory());
     private static volatile String token = "";
@@ -38,23 +49,27 @@ final class CloudAccount {
     private static int sessionRevision;
     private static long userId;
     private static int generation;
-    private static int qrType = 1;
+    private static int qrType = 3;
     private static Thread loginWorker;
     static volatile String nickname = "";
     static volatile String message = "";
     static volatile BitMatrix qr;
     static volatile boolean polling;
+    static volatile boolean webLoginPending;
     private static URI verificationPage;
     private static boolean verificationRequired;
     private static boolean resumeRequested;
 
     record Verification(boolean required, URI page) {}
+    private record AccountProfile(long id, String nickname) {}
+
+    private static final class ServiceFailure extends IOException {
+        ServiceFailure(String message) { super(message); }
+    }
 
     static synchronized Verification verification() {
         return new Verification(verificationRequired, verificationPage);
     }
-
-    static synchronized int qrType() { return qrType; }
 
     static synchronized String qrTypeLabel() { return qrType == 1 ? "网页扫码" : "客户端扫码"; }
 
@@ -116,14 +131,15 @@ final class CloudAccount {
             checkSession(revision);
             if (userId > 0) return userId;
         }
-        var result = json("w/nuser/account/get?t=" + System.currentTimeMillis(), revision);
+        var result = json(accountPath(), revision);
         synchronized (CloudAccount.class) {
             checkSession(revision);
-            if (result.get("profile") instanceof JsonObject profile) {
-                readProfile(profile);
-                if (userId > 0) return userId;
+            var profile = accountProfile(result);
+            if (profile != null) {
+                setProfile(profile);
+                return userId;
             }
-            if (result.has("account") && result.get("account").isJsonNull()) {
+            if (expired(result)) {
                 clearSession();
                 message = "登录已失效，请重新扫码";
                 throw new IOException(message);
@@ -132,11 +148,23 @@ final class CloudAccount {
         }
     }
 
-    private static void readProfile(JsonObject profile) {
-        if (profile.has("nickname") && profile.get("nickname").isJsonPrimitive())
-            nickname = profile.get("nickname").getAsString();
-        if (profile.has("userId") && profile.get("userId").isJsonPrimitive())
-            userId = profile.get("userId").getAsLong();
+    private static AccountProfile accountProfile(JsonObject response) {
+        if (responseCode(response) != 200 || !(response.get("profile") instanceof JsonObject profile)
+                || !(profile.get("userId") instanceof JsonPrimitive id)) return null;
+        try {
+            long number = Long.parseLong(id.getAsString());
+            if (number <= 0) return null;
+            String name = profile.get("nickname") instanceof JsonPrimitive value && value.isString()
+                    ? value.getAsString() : "";
+            return new AccountProfile(number, name);
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
+    private static void setProfile(AccountProfile profile) {
+        nickname = profile.nickname();
+        userId = profile.id();
     }
 
     static JsonObject json(String path, int revision) throws IOException {
@@ -164,22 +192,20 @@ final class CloudAccount {
         HttpURLConnection connection = (HttpURLConnection) address.toURL().openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
-        connection.setRequestProperty("Referer", "https://music.163.com/");
+        connection.setRequestProperty("Referer", ORIGIN + "/");
         connection.setRequestProperty("User-Agent", "Mozilla/5.0");
         if (!cookie.isEmpty()) connection.setRequestProperty("Cookie", cookie);
         connection.setConnectTimeout(6000);
         connection.setReadTimeout(9000);
         try {
             if (loginSession != null) {
-                for (var header : loginSession.get(address, Map.of()).entrySet()) {
-                    if (!header.getValue().isEmpty())
-                        connection.setRequestProperty(header.getKey(), String.join("; ", header.getValue()));
-                }
+                String header = cookieHeader(cookieValues(loginSession, address));
+                if (!header.isEmpty()) connection.setRequestProperty("Cookie", header);
             }
             if (form != null) {
                 byte[] data = form.getBytes(StandardCharsets.UTF_8);
                 connection.setRequestMethod("POST");
-                connection.setRequestProperty("Origin", "https://music.163.com");
+                connection.setRequestProperty("Origin", ORIGIN);
                 connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
                 connection.setFixedLengthStreamingMode(data.length);
                 connection.setDoOutput(true);
@@ -188,16 +214,24 @@ final class CloudAccount {
                 }
             }
             int status = connection.getResponseCode();
-            boolean loginCheck = path.equals("login/qrcode/client/login");
-            if (status != 200 && (!loginCheck || status < 400 || status >= 500)) {
-                throw new IOException("网易云服务暂不可用");
+            if (status == 401 && address.getPath().equals("/api/" + ACCOUNT)) {
+                var rejected = new JsonObject();
+                rejected.addProperty("code", status);
+                return rejected;
+            }
+            boolean qrLogin = path.equals(QR_KEY) || path.equals(QR_CHECK);
+            if (status != 200 && (!qrLogin || status < 400 || status >= 500)) {
+                throw new ServiceFailure("网易云服务暂不可用（HTTP " + status + "）");
             }
             if (loginSession != null) loginSession.put(address, connection.getHeaderFields());
             var body = status == 200 ? connection.getInputStream() : connection.getErrorStream();
-            if (body == null) throw new IOException("网易云服务暂不可用");
+            if (body == null) throw new ServiceFailure("网易云服务暂不可用");
             try (var reader = new InputStreamReader(body, StandardCharsets.UTF_8)) {
-                return JsonParser.parseReader(reader).getAsJsonObject();
+                if (JsonParser.parseReader(reader) instanceof JsonObject response) return response;
+            } catch (JsonParseException invalid) {
+                throw new ServiceFailure("网易云响应格式异常");
             }
+            throw new ServiceFailure("网易云响应格式异常");
         } finally { connection.disconnect(); }
     }
 
@@ -224,20 +258,101 @@ final class CloudAccount {
         if (loginWorker != null) loginWorker.interrupt();
         loginWorker = null;
         polling = false;
+        webLoginPending = false;
         qr = null;
         verificationRequired = false;
         verificationPage = null;
         resumeRequested = false;
     }
 
+    static synchronized void openWebLogin() {
+        if (signedIn() || webLoginPending || !NetEaseWebLogin.available()) return;
+        cancel();
+        int attempt = generation;
+        message = "请在官网窗口登录并同步";
+        polling = true;
+        webLoginPending = true;
+        loginWorker = Thread.ofVirtual().name("Leader NetEase web login").start(() -> {
+            try {
+                String value = NetEaseWebLogin.open();
+                if (value.isEmpty()) {
+                    setLoginMessage(attempt, "已关闭官网登录窗口");
+                    return;
+                }
+                String cookie = webSessionCookie(value);
+                setLoginMessage(attempt, "正在验证官网账号…");
+                var profile = accountProfile(request(accountPath(), cookie));
+                if (profile == null) {
+                    setLoginMessage(attempt, "网易云未接受网页会话，请重新登录");
+                    return;
+                }
+                saveSession(attempt, cookie, profile);
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+            } catch (ServiceFailure | NetEaseWebLogin.Failure failure) {
+                setLoginMessage(attempt, failure.getMessage());
+            } catch (IOException | RuntimeException failure) {
+                setLoginMessage(attempt, "无法同步网易云网页会话");
+            } finally {
+                synchronized (CloudAccount.class) {
+                    if (generation == attempt) {
+                        polling = false;
+                        webLoginPending = false;
+                    }
+                }
+            }
+        });
+    }
+
+    static String webSessionCookie(String payload) throws IOException {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String entry : payload.split(";")) {
+            String[] pair = entry.stripLeading().split("=", 2);
+            if (pair.length != 2 || !SESSION_COOKIES.contains(pair[0]) || !COOKIE_VALUE.matcher(pair[1]).matches()
+                    || values.putIfAbsent(pair[0], pair[1]) != null) {
+                throw new ServiceFailure("网易云网页会话格式异常");
+            }
+        }
+        if (!values.containsKey("MUSIC_U")) throw new ServiceFailure("网易云官网尚未登录");
+        return cookieHeader(values);
+    }
+
+    private static synchronized void saveSession(int attempt, String cookie, AccountProfile profile) {
+        if (generation != attempt) return;
+        sessionRevision++;
+        int revision = sessionRevision;
+        setProfile(profile);
+        token = cookie;
+        message = "已登录";
+        STORAGE.execute(() -> {
+            boolean saved = persist(cookie);
+            synchronized (CloudAccount.class) {
+                if (!saved && sessionRevision == revision) message = "已登录，本次会话有效";
+            }
+        });
+    }
+
     private static void login(int attempt) {
         try {
             CookieManager loginSession = new CookieManager();
-            int attemptType = qrType();
-            var keyResponse = request("login/qrcode/unikey", "", "type=" + attemptType, loginSession);
-            if (keyResponse.get("code").getAsInt() != 200) throw new IOException("无法获取扫码凭据");
-            String key = URLEncoder.encode(keyResponse.get("unikey").getAsString(), StandardCharsets.UTF_8);
-            BitMatrix matrix = new QRCodeWriter().encode("http://music.163.com/login?codekey=" + key,
+            int attemptType;
+            synchronized (CloudAccount.class) {
+                if (generation != attempt) return;
+                attemptType = qrType;
+            }
+            JsonObject keyResponse;
+            while (true) {
+                keyResponse = request(QR_KEY, "", "type=" + attemptType, loginSession);
+                if (responseCode(keyResponse) != 8821) break;
+                if (!awaitVerification(attempt, keyResponse)) return;
+            }
+            if (responseCode(keyResponse) != 200 || !(keyResponse.get("unikey") instanceof JsonPrimitive value)
+                    || !value.isString() || value.getAsString().isBlank()) {
+                setLoginMessage(attempt, "网易云未返回扫码凭据，请重试");
+                return;
+            }
+            String key = URLEncoder.encode(value.getAsString(), StandardCharsets.UTF_8);
+            BitMatrix matrix = new QRCodeWriter().encode(ORIGIN + "/login?codekey=" + key,
                     BarcodeFormat.QR_CODE, 1, 1,
                     Map.of(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M));
             synchronized (CloudAccount.class) {
@@ -247,8 +362,8 @@ final class CloudAccount {
             }
             for (int iteration = 0; iteration < 90; iteration++) {
                 Thread.sleep(2000);
-                var response = request("login/qrcode/client/login", "", "type=" + attemptType + "&key=" + key, loginSession);
-                int code = response.get("code").getAsInt();
+                var response = request(QR_CHECK, "", "type=" + attemptType + "&key=" + key, loginSession);
+                int code = responseCode(response);
                 if (code == 8821) {
                     if (!awaitVerification(attempt, response)) return;
                     continue;
@@ -256,39 +371,32 @@ final class CloudAccount {
                 synchronized (CloudAccount.class) {
                     if (generation != attempt) return;
                     if (code == 801 || code == 802) {
+                        qr = matrix;
                         message = code == 801 ? "请用网易云音乐 App 扫码" : "请在手机上确认登录";
                         continue;
                     }
                     if (code == 800) break;
                     if (code != 803) {
-                        message = code == 8821
-                                ? "该扫码方式触发网易云验证，请切换扫码方式"
+                        message = code < 0 ? "网易云未返回扫码状态，请重新获取二维码"
                                 : "网易云拒绝扫码登录（" + code + "），请重新获取二维码";
                         return;
                     }
+                    qr = null;
+                    message = "手机已确认，正在验证网易云账号…";
                 }
                 String cookie = confirmedCookie(loginSession);
-                synchronized (CloudAccount.class) {
-                    if (generation != attempt) return;
-                    if (cookie.isEmpty()) {
-                        message = "手机已确认，网易云未返回登录会话，请重新扫码";
-                        return;
-                    }
-                    sessionRevision++;
-                    token = cookie;
-                    nickname = "";
-                    userId = 0;
-                    message = "已登录";
-                    String confirmed = cookie;
-                    STORAGE.execute(() -> {
-                        boolean saved = persist(confirmed);
-                        synchronized (CloudAccount.class) {
-                            if (!saved && token.equals(confirmed)) message = "已登录，本次会话有效";
-                        }
-                    });
-                    qr = null;
+                if (cookie.isEmpty()) {
+                    setLoginMessage(attempt, "手机已确认，网易云未返回登录会话，请重新扫码");
+                    return;
                 }
-                refreshProfile(cookie, attempt);
+                var info = request(accountPath(), cookie);
+                var profile = accountProfile(info);
+                if (profile == null) {
+                    setLoginMessage(attempt, expired(info) ? "网易云未接受登录会话，请重新扫码"
+                            : "无法验证网易云账号，请重新扫码");
+                    return;
+                }
+                saveSession(attempt, cookie, profile);
                 return;
             }
             synchronized (CloudAccount.class) {
@@ -296,15 +404,36 @@ final class CloudAccount {
             }
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
+        } catch (ServiceFailure failure) {
+            setLoginMessage(attempt, failure.getMessage());
         } catch (Exception failure) {
-            synchronized (CloudAccount.class) {
-                if (generation == attempt) message = "连接网易云失败，请重试";
-            }
+            setLoginMessage(attempt, "连接网易云失败，请重试");
         } finally {
             synchronized (CloudAccount.class) {
                 if (generation == attempt) { polling = false; qr = null; }
             }
         }
+    }
+
+    private static synchronized void setLoginMessage(int attempt, String status) {
+        if (generation == attempt) message = status;
+    }
+
+    private static int responseCode(JsonObject response) {
+        if (response.get("code") instanceof JsonPrimitive code) {
+            try { return Integer.parseInt(code.getAsString()); }
+            catch (NumberFormatException invalid) { return -1; }
+        }
+        return -1;
+    }
+
+    private static String accountPath() {
+        return ACCOUNT + "?t=" + System.currentTimeMillis();
+    }
+
+    private static boolean expired(JsonObject info) {
+        int code = responseCode(info);
+        return code == 301 || code == 401 || (info.has("account") && info.get("account").isJsonNull());
     }
 
     private static synchronized boolean awaitVerification(int attempt, JsonObject response) throws InterruptedException {
@@ -314,7 +443,7 @@ final class CloudAccount {
         verificationPage = verificationUri(response);
         resumeRequested = false;
         if (verificationPage == null) {
-            message = "网易云验证页不可用（8821）";
+            message = "网易云拒绝本次扫码（8821）";
             return false;
         }
         message = "请在网易验证页完成操作，再继续";
@@ -333,7 +462,9 @@ final class CloudAccount {
     }
 
     private static URI verificationUri(JsonObject response) {
-        if (!(response.get("redirectUrl") instanceof com.google.gson.JsonPrimitive redirect) || !redirect.isString()) return null;
+        var candidate = response.get("redirectUrl");
+        if (candidate == null && response.get("data") instanceof JsonObject data) candidate = data.get("redirectUrl");
+        if (!(candidate instanceof JsonPrimitive redirect) || !redirect.isString()) return null;
         try {
             URI address = URI.create(redirect.getAsString());
             if (!"https".equalsIgnoreCase(address.getScheme()) || address.getUserInfo() != null
@@ -350,32 +481,49 @@ final class CloudAccount {
         }
     }
 
-    private static String confirmedCookie(CookieManager session) {
-        var cookies = session.getCookieStore().get(URI.create(API));
-        boolean authorized = cookies.stream().anyMatch(cookie -> cookie.getName().equals("MUSIC_U")
-                && !cookie.getValue().isBlank() && !cookie.hasExpired());
-        if (!authorized) return "";
-        var header = new StringJoiner("; ");
-        for (HttpCookie cookie : cookies) {
-            String name = cookie.getName();
-            if (!cookie.hasExpired() && (name.equals("MUSIC_U") || name.equals("__csrf") || name.equals("NMTID"))) {
-                header.add(name + "=" + cookie.getValue());
+    private static String confirmedCookie(CookieManager session) throws IOException {
+        Map<String, String> values = cookieValues(session, URI.create(API + ACCOUNT));
+        if (!values.containsKey("MUSIC_U")) return "";
+        values.keySet().retainAll(SESSION_COOKIES);
+        return cookieHeader(values);
+    }
+
+    private static Map<String, String> cookieValues(CookieManager session, URI address) throws IOException {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String header : session.get(address, Map.of()).getOrDefault("Cookie", List.of())) {
+            for (String part : header.split(";")) {
+                String[] pair = part.strip().split("=", 2);
+                if (pair.length != 2 || pair[0].isBlank() || pair[0].startsWith("$")) continue;
+                String value = pair[1];
+                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                    value = value.substring(1, value.length() - 1);
+                }
+                if (!value.isBlank()) values.putIfAbsent(pair[0], value);
             }
         }
+        return values;
+    }
+
+    private static String cookieHeader(Map<String, String> values) {
+        var header = new StringJoiner("; ");
+        values.forEach((name, value) -> header.add(name + "=" + value));
         return header.toString();
     }
 
     private static void refreshProfile(String current, int attempt) {
+        boolean needsLogin = false;
         try {
-            var info = request("w/nuser/account/get?t=" + System.currentTimeMillis(), current);
+            var info = request(accountPath(), current);
+            var profile = accountProfile(info);
             synchronized (CloudAccount.class) {
                 if (attempt != generation || !token.equals(current)) return;
-                if (info.has("profile") && info.get("profile").isJsonObject()) {
-                    readProfile(info.getAsJsonObject("profile"));
+                if (profile != null) {
+                    setProfile(profile);
                     if (message.equals("正在获取账号资料…")) message = "已登录";
-                } else if (info.has("account") && info.get("account").isJsonNull()) {
+                } else if (expired(info)) {
                     clearSession();
-                    message = "登录已失效，请重新扫码";
+                    message = "登录已失效，正在获取新二维码…";
+                    needsLogin = true;
                 } else {
                     message = "暂时无法获取账号资料";
                 }
@@ -386,9 +534,10 @@ final class CloudAccount {
             }
         } finally {
             synchronized (CloudAccount.class) {
-                if (attempt == generation) polling = false;
+                if (attempt == generation && !needsLogin) polling = false;
             }
         }
+        if (needsLogin) login(attempt);
     }
 
     private static boolean persist(String cookie) {

@@ -5,6 +5,7 @@ import com.google.gson.*;
 import cn.leader.Client;
 import cn.leader.config.Config;
 import cn.leader.module.Module;
+import cn.leader.module.impl.visual.HUD;
 import cn.leader.module.value.Value;
 import cn.leader.module.value.impl.*;
 
@@ -35,6 +36,16 @@ public final class ModuleConfig extends Config {
                 if (module instanceof Drag drag) {
                     moduleObject.addProperty("percentX", drag.percentX);
                     moduleObject.addProperty("percentY", drag.percentY);
+                }
+                if (module instanceof HUD hud) {
+                    JsonObject layout = new JsonObject();
+                    for (var item : hud.raindropItems) {
+                        JsonObject position = new JsonObject();
+                        position.addProperty("percentX", item.percentX);
+                        position.addProperty("percentY", item.percentY);
+                        layout.add(item.getName(), position);
+                    }
+                    moduleObject.add("raindropLayout", layout);
                 }
 
                 if (!module.getValues().isEmpty()) {
@@ -98,6 +109,11 @@ public final class ModuleConfig extends Config {
         return valuesObject;
     }
 
+    private static void loadPosition(Drag drag, JsonObject position) {
+        if (position.has("percentX")) drag.percentX = position.get("percentX").getAsFloat();
+        if (position.has("percentY")) drag.percentY = position.get("percentY").getAsFloat();
+    }
+
     private void deserializeModule(final Module module, final JsonObject moduleObject) {
         if (moduleObject.has("enabled")) {
             final boolean shouldEnable = moduleObject.get("enabled").getAsBoolean();
@@ -108,12 +124,10 @@ public final class ModuleConfig extends Config {
             module.setKey(moduleObject.get("key").getAsInt());
         }
 
-        if (module instanceof Drag drag) {
-            if (moduleObject.has("percentX")) {
-                drag.percentX = moduleObject.get("percentX").getAsFloat();
-            }
-            if (moduleObject.has("percentY")) {
-                drag.percentY = moduleObject.get("percentY").getAsFloat();
+        if (module instanceof Drag drag) loadPosition(drag, moduleObject);
+        if (module instanceof HUD hud && moduleObject.get("raindropLayout") instanceof JsonObject layout) {
+            for (var item : hud.raindropItems) {
+                if (layout.get(item.getName()) instanceof JsonObject pos) loadPosition(item, pos);
             }
         }
 

@@ -7,6 +7,8 @@ import cn.leader.event.impl.WorldEvent;
 import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.manager.RotationManager;
+import cn.leader.manager.rotation.Priority;
+import cn.leader.manager.rotation.SmoothMode;
 import cn.leader.manager.movement.MovementCorrection;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
@@ -52,9 +54,8 @@ import java.util.function.BooleanSupplier;
 
 public class KillAura extends Module {
     private static final long ATTACK_EPSILON = 15L;
-    private static final int PREDICT_BLOCK_TICKS = 5;
-    private static final double PREDICT_RANGE = 4.0D;
-    private static final double PREDICT_ANGLE = 0.5D;
+    private static final int PREDICT_BLOCK_TICKS = 3;
+    private static final int BLOCK_GAP_TICKS = 2;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -113,7 +114,10 @@ public class KillAura extends Module {
     private boolean trackingAttack;
     private boolean attackPacketAccepted;
     private boolean combatPrepared;
-    private int predictedBlockTicks;
+    private boolean resumeBlockSprint;
+    private int blockUntil;
+    private int nextBlockTick;
+    private Player predictedAttacker;
     private final java.util.Map<Integer, Integer> lastPlayerSwingTicks = new java.util.HashMap<>();
 
     public KillAura() {
@@ -132,8 +136,6 @@ public class KillAura extends Module {
         this.sprintArmed = false;
         this.sprintTries = 0;
         this.firstHit = true;
-        this.predictedBlockTicks = 0;
-        this.lastPlayerSwingTicks.clear();
     }
 
     @Override
@@ -145,6 +147,7 @@ public class KillAura extends Module {
     @EventTarget
     public void onUpdate(UpdateEvent event) {
         this.combatPrepared = false;
+        this.resumeBlockSprint = false;
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null) {
             reset();
             return;
@@ -156,6 +159,7 @@ public class KillAura extends Module {
         if (this.fullPlayer != null && (this.fullPlayer != mc.player || this.fullLevel != mc.level)) clearFullBlock();
         if (this.fullMode != null && !this.fullMode.equals(this.autoBlock.getValue())) {
             boolean wasBlocking = this.blocking;
+            resetPrediction();
             stopAutoBlock();
             if (this.blocking) return;
             this.fullMode = null;
@@ -175,7 +179,9 @@ public class KillAura extends Module {
             clearRequest();
         } else {
             this.aimRotation = RotationUtil.getRotations(AimUtil.aimPoint(aimTarget));
-            instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction());
+            boolean ready = attackReady(autoBlockMode(), pendingExtraAttack());
+            instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction(),
+                    SmoothMode.LINEAR, ready ? Priority.COMBAT : Priority.MEDIUM);
         }
         this.combatPrepared = true;
     }
@@ -188,8 +194,10 @@ public class KillAura extends Module {
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.getConnection() == null
                 || mc.player.isDeadOrDying() || mc.gui.screen() != null) return;
         if (!autoBlockMode() && this.blocking) return;
-        if (autoBlockMode()) updateFullAutoBlock();
-        else tryAttack();
+        if (autoBlockMode()) {
+            this.resumeBlockSprint = mc.player.isSprinting() && !scaffoldBusy() && (this.blocking || this.target != null);
+            updateFullAutoBlock();
+        } else tryAttack();
     }
 
     public boolean autoBlockMode() {
@@ -200,13 +208,22 @@ public class KillAura extends Module {
         return isEnabled() && autoBlockMode();
     }
 
+    public boolean shouldRenderSwordBlock() {
+        return ownsFullAutoBlock() && this.blockWanted && mc.player != null && mc.level != null
+                && mc.player.tickCount < this.blockUntil
+                && mc.gui.screen() == null && mc.player.isAlive() && !mc.player.isPassenger()
+                && (!this.requireRightClick.getValue() || mc.options.keyUse.isDown())
+                && (!mc.player.isUsingItem() || mc.player.getUseItem().getUseAnimation() == ItemUseAnimation.BLOCK);
+    }
+
     public boolean requiresBlockSlowdown() {
         return ownsFullAutoBlock() && this.blocking && this.fullPlayer == mc.player && this.fullLevel == mc.level
                 && validFullBlockItem() && mc.player.isUsingItem() && mc.player.getUsedItemHand() == this.fullHand;
     }
 
     public boolean controlsBlockInput() {
-        return requiresBlockSlowdown() && mc.gui.screen() == null && !mc.player.isDeadOrDying()
+        return requiresBlockSlowdown() && this.blockWanted && mc.player.tickCount < this.blockUntil
+                && mc.gui.screen() == null && !mc.player.isDeadOrDying()
                 && (!this.requireRightClick.getValue() || mc.options.keyUse.isDown());
     }
 
@@ -215,8 +232,8 @@ public class KillAura extends Module {
                 || mc.player.isDeadOrDying()) return false;
         if (this.requireRightClick.getValue() && !mc.options.keyUse.isDown()) return false;
         if (mc.player.isPassenger() || scaffoldBusy() || fullBlockHand() == null) return false;
-        return this.blocking || (!this.predictIncomingHit.getValue() ? hasBlockTarget()
-                : mc.level.players().stream().anyMatch(this::isNearbyThreat));
+        return this.blocking || this.blockWanted && mc.player.tickCount < this.blockUntil
+                || this.requireRightClick.getValue() && canTakeIncomingDamage() && hasBlockTarget();
     }
 
     public float blockSlowdownMultiplier() {
@@ -225,6 +242,11 @@ public class KillAura extends Module {
 
     private void updateFullAutoBlock() {
         this.fullMode = this.autoBlock.getValue();
+        boolean wantsInput = !this.requireRightClick.getValue() || mc.options.keyUse.isDown();
+        InteractionHand hand = fullBlockHand();
+        boolean wanted = shouldAutoBlock(wantsInput && !mc.player.isPassenger());
+        this.blockWanted = wanted;
+        if (!wanted) this.blockRecoveryPending = false;
         NoSlow noSlow = getModule(NoSlow.class);
         if (noSlow != null && !noSlow.yieldForAutoBlock()) return;
         if (this.blocking && !validFullBlockItem()) {
@@ -233,29 +255,26 @@ public class KillAura extends Module {
             return;
         }
         if (this.blocking && !mc.player.isUsingItem()) forgetFullBlockUse();
-        boolean wantsInput = !this.requireRightClick.getValue() || mc.options.keyUse.isDown();
-        boolean wanted = wantsInput && shouldAutoBlock() && !mc.player.isPassenger();
-        InteractionHand hand = fullBlockHand();
         boolean nativeUsing = mc.player.isUsingItem() && mc.player.getUseItem().getUseAnimation() == ItemUseAnimation.BLOCK;
         boolean ownedUse = nativeUsing && hand != null && hand == mc.player.getUsedItemHand()
                 && sameFullBlockItem(mc.player.getItemInHand(hand), mc.player.getUseItem());
-        if (wanted && ownedUse && !this.blocking) {
+        if (wanted && ownedUse && !this.blocking && (this.requireRightClick.getValue() || !mc.options.keyUse.isDown())) {
             rememberFullBlock(hand, mc.player.getItemInHand(hand));
             this.blocking = true;
             this.hasBlockedSinceAttack = true;
         }
-        boolean otherItemInUse = mc.player.isUsingItem() && !ownedUse && !this.blocking;
+        boolean otherItemInUse = mc.player.isUsingItem() && !this.blocking;
         wanted &= !otherItemInUse;
         this.blockWanted = wanted;
-        Velocity velocity = getModule(Velocity.class);
-        boolean extraReady = velocity != null && velocity.canExtraAttack(this.target);
-        boolean auraReady = attackReady(true)
-                && (this.firstHit || !this.keepSprintMode.is("Legit") || this.target.hurtTime <= 2);
-        boolean ready = !otherItemInUse && !scaffoldBusy() && (extraReady || auraReady);
+        if (!wanted && this.blocking) {
+            if (!this.blockWindowUsed && !BlinkUtils.blinking) performFullAction(BlockAction.RELEASE, hand, () -> false);
+            return;
+        }
+        Velocity extra = pendingExtraAttack();
+        boolean ready = !otherItemInUse && ownsRotation() && attackReady(true, extra);
         if (!BlinkUtils.blinking && !ActionWindow.isUsed() && !mc.gameMode.isDestroying()) {
             BlockAction action = nextBlockAction(wanted, ready, hand != null, ownedUse);
-            if (action == BlockAction.ATTACK && !extraReady && !this.firstHit && pauseSprint()) return;
-            performFullAction(action, hand, extraReady ? () -> velocity.executeExtraAttack(this.target) : this::hit);
+            performFullAction(action, hand, () -> hit(extra));
         }
     }
 
@@ -300,11 +319,13 @@ public class KillAura extends Module {
 
     private void performFullAction(BlockAction action, InteractionHand hand, BooleanSupplier attack) {
         if (action == BlockAction.NONE || !ActionWindow.tryUse()) return;
+        boolean resume = (action == BlockAction.ATTACK_USE && this.blocking) || this.blockRecoveryPending;
+        InteractionHand blockHand = resume && this.fullHand != null ? this.fullHand : hand;
         this.sendingFullAction = true;
         this.fullActionRejected = false;
         this.attackPacketAccepted = false;
         try {
-            if (executeFullAction(action, () -> useFullBlock(hand),
+            if (executeFullAction(action, () -> useFullBlock(blockHand, resume),
                     () -> releaseForAction(action), attack) && !this.fullActionRejected) {
                 completeBlockAction(action);
             }
@@ -349,13 +370,21 @@ public class KillAura extends Module {
         return null;
     }
 
-    private boolean useFullBlock(InteractionHand expected) {
+    private boolean useFullBlock(InteractionHand expected, boolean resume) {
         if (expected == null || mc.getConnection() == null) return false;
         this.fullActionRejected = false;
         if (mc.player.isUsingItem()) return rememberNativeBlockUse(expected);
         RotationManager rotations = instance.getRotationManager();
         float yaw = RotationManager.toSentYaw(rotations.isActive() ? RotationManager.currentRotations[0] : mc.player.getYRot());
         float pitch = rotations.isActive() ? RotationManager.currentRotations[1] : mc.player.getXRot();
+        if (resume) {
+            // Resume the blocking hand directly so the crosshair cannot redirect use to an entity or block.
+            ItemStack stack = mc.player.getItemInHand(expected);
+            if (stack.getUseAnimation() != ItemUseAnimation.BLOCK || mc.player.getCooldowns().isOnCooldown(stack)
+                    || !stack.isItemEnabled(mc.level.enabledFeatures())) return false;
+            useBlockItem(expected, yaw, pitch);
+            return !this.fullActionRejected && rememberNativeBlockUse(expected);
+        }
         if (useBlockPath(expected, yaw, pitch, blockUseHitResult(yaw, pitch))) return true;
         if (this.fullActionRejected) return false;
         if (mc.player.isUsingItem()) return rememberNativeBlockUse(expected);
@@ -491,7 +520,7 @@ public class KillAura extends Module {
     }
 
     private void stopAutoBlock() {
-        if (mc.player != null && mc.options.keyUse.isDown() && mc.player.isUsingItem()
+        if (!this.requireRightClick.getValue() && mc.player != null && mc.options.keyUse.isDown() && mc.player.isUsingItem()
                 && mc.player.getUsedItemHand() == this.fullHand) {
             forgetFullBlockUse();
         } else if (!releaseFullBlock()) return;
@@ -499,6 +528,7 @@ public class KillAura extends Module {
     }
 
     private void clearFullBlock() {
+        this.resumeBlockSprint = false;
         forgetFullBlockUse();
         this.blockWindowUsed = false;
         this.blockWanted = false;
@@ -511,15 +541,38 @@ public class KillAura extends Module {
         this.trackingAttack = false;
         this.attackPacketAccepted = false;
         this.combatPrepared = false;
-        this.predictedBlockTicks = 0;
+        resetPrediction();
+    }
+
+    private void resetPrediction() {
+        this.blockUntil = 0;
+        this.nextBlockTick = 0;
+        this.predictedAttacker = null;
+        this.blockWanted = false;
+        this.blockRecoveryPending = false;
         this.lastPlayerSwingTicks.clear();
     }
 
-    private boolean shouldAutoBlock() {
-        if (!autoBlockMode() || scaffoldBusy()) return false;
-        if (this.predictIncomingHit.getValue()) return shouldPredictIncomingHit();
-
-        return hasBlockTarget();
+    private boolean shouldAutoBlock(boolean allowed) {
+        int tick = mc.player.tickCount;
+        boolean predict = this.predictIncomingHit.getValue();
+        Player swing = predict ? newIncomingSwing() : null;
+        if (!predict) this.lastPlayerSwingTicks.clear();
+        boolean eligible = allowed && !scaffoldBusy() && canTakeIncomingDamage();
+        boolean threat = eligible && (predict ? this.predictedAttacker != null && isNearbyThreat(this.predictedAttacker)
+                && isLookingAtLocalPlayer(this.predictedAttacker) : hasBlockTarget());
+        if (this.blockUntil != 0) {
+            // A second swing must not extend a running window, even with several opponents.
+            if (tick < this.blockUntil && threat && predict == (this.predictedAttacker != null)) return true;
+            this.blockUntil = 0;
+            this.predictedAttacker = null;
+            this.nextBlockTick = tick + BLOCK_GAP_TICKS;
+            return false;
+        }
+        if (!eligible || tick < this.nextBlockTick || this.blocking || (predict ? swing == null : !threat)) return false;
+        this.predictedAttacker = swing;
+        this.blockUntil = tick + PREDICT_BLOCK_TICKS;
+        return true;
     }
 
     private boolean hasBlockTarget() {
@@ -528,47 +581,41 @@ public class KillAura extends Module {
         for (LivingEntity entity : mc.level.getEntitiesOfClass(LivingEntity.class, area,
                 entity -> entity != mc.player && EntityUtil.isSelected(entity)
                         && (!this.playersOnly.getValue() || entity instanceof Player))) {
-            if (AimUtil.distanceToReachBox(mc.player.getEyePosition(), entity.getBoundingBox()) <= maxDistance) return true;
+            if (!mc.player.isAlliedTo(entity) && mc.player.hasLineOfSight(entity)
+                    && AimUtil.distanceToReachBox(mc.player.getEyePosition(), entity.getBoundingBox()) <= maxDistance) return true;
         }
         return false;
     }
 
     private boolean isNearbyThreat(Player player) {
-        return player != mc.player && player.isAlive() && !player.isSpectator()
-                && AimUtil.distanceToReachBox(player.getEyePosition(), mc.player.getBoundingBox()) <= PREDICT_RANGE;
+        return player != mc.player && player.level() == mc.level && !player.isRemoved()
+                && EntityUtil.isSelected(player) && !mc.player.isAlliedTo(player)
+                && AimUtil.distanceToReachBox(player.getEyePosition(), mc.player.getBoundingBox()) <= this.blockRange.getValue()
+                && player.hasLineOfSight(mc.player);
     }
 
-    private boolean shouldPredictIncomingHit() {
-        boolean predicted = false;
+    private Player newIncomingSwing() {
+        Player predicted = null;
         java.util.Set<Integer> presentPlayers = new java.util.HashSet<>();
         for (Player player : mc.level.players()) {
+            if (player == mc.player) continue;
             int id = player.getId();
             presentPlayers.add(id);
             int swingTick = player.swinging ? player.swingTime : -1;
             Integer previous = this.lastPlayerSwingTicks.put(id, swingTick);
 
-            if (!isNearbyThreat(player)) continue;
-            if (!isLookingAtLocalPlayer(player)) continue;
-
-            if (isNewSwing(swingTick, previous)) predicted = true;
+            if (isNewSwing(swingTick, previous) && isNearbyThreat(player) && isLookingAtLocalPlayer(player)) {
+                predicted = player;
+            }
         }
         this.lastPlayerSwingTicks.keySet().retainAll(presentPlayers);
 
-        if (!canTakeIncomingDamage()) {
-            this.predictedBlockTicks = 0;
-            return false;
-        }
-
-        if (predicted) this.predictedBlockTicks = PREDICT_BLOCK_TICKS;
-        if (this.predictedBlockTicks <= 0) return false;
-
-        this.predictedBlockTicks--;
-        return true;
+        return predicted;
     }
 
     private static boolean isNewSwing(int swingTick, Integer previousSwingTick) {
-        return swingTick >= 0 && (previousSwingTick == null || previousSwingTick < 0
-                || swingTick < previousSwingTick);
+        return swingTick >= 0 && (previousSwingTick == null ? swingTick <= 1
+                : previousSwingTick < 0 || swingTick < previousSwingTick);
     }
 
     private boolean canTakeIncomingDamage() {
@@ -579,31 +626,29 @@ public class KillAura extends Module {
     private boolean isLookingAtLocalPlayer(Player player) {
         Vec3 eye = player.getEyePosition();
         Vec3 look = player.getViewVector(1.0F).normalize();
-        Vec3 end = eye.add(look.scale(PREDICT_RANGE + 0.5D));
-
-        if (mc.player.getBoundingBox().inflate(0.3D).clip(eye, end).isPresent()) return true;
-
-        Vec3 toPlayer = mc.player.getBoundingBox().getCenter().subtract(eye).normalize();
-        return look.dot(toPlayer) > PREDICT_ANGLE;
+        Vec3 end = eye.add(look.scale(this.blockRange.getValue() + 0.5D));
+        AABB box = mc.player.getBoundingBox().inflate(0.3D);
+        return box.contains(eye) || box.clip(eye, end).isPresent();
     }
 
     private boolean scaffoldBusy() {
         Scaffold scaffold = getModule(Scaffold.class);
-        return scaffold != null && scaffold.isEnabled();
+        return scaffold != null && instance.getRotationManager().isActiveFor(scaffold);
     }
 
-    private boolean velocityOwnsAttacks() {
+    private Velocity pendingExtraAttack() {
         Velocity velocity = getModule(Velocity.class);
-        return velocity != null && velocity.isExtraAttackActive();
+        return velocity != null && velocity.canExtraAttack(this.target) ? velocity : null;
     }
 
-    private boolean attackReady(boolean autoBlocking) {
-        if (velocityOwnsAttacks()) return false;
-        if (mc.player == null || this.target == null) return false;
-        if (!attackDue(System.currentTimeMillis())) return false;
+    private boolean attackReady(boolean autoBlocking, Velocity extra) {
+        if (mc.player == null || this.target == null || !this.target.isAlive() || !inRange(this.target)) return false;
         if (mc.player.isUsingItem() && !this.blocking) return false;
+        // A queued hit only overrides the normal attack cadence.
+        if (extra != null) return true;
+        if (!attackDue(System.currentTimeMillis())) return false;
         if (!autoBlocking && mc.player.getAttackStrengthScale(0.5F) < 1.0F) return false;
-        return inRange(this.target);
+        return this.firstHit || !this.keepSprintMode.is("Legit") || this.target.hurtTime <= 2;
     }
 
     private boolean attackDue(long now) {
@@ -615,17 +660,25 @@ public class KillAura extends Module {
         this.nextAttackAt = base + interval;
     }
 
+    private boolean ownsRotation() {
+        return instance.getRotationManager().isActiveFor(this);
+    }
+
     private void tryAttack() {
-        if (this.blockWindowUsed || !attackReady(false)) return;
-        if (!this.firstHit && this.keepSprintMode.is("Legit") && this.target.hurtTime > 2) return;
-        if (!this.firstHit && pauseSprint()) return;
+        if (!ownsRotation()) return;
+        Velocity extra = pendingExtraAttack();
+        if (this.blockWindowUsed || !attackReady(false, extra)) return;
+        if (extra == null && !this.firstHit && pauseSprint()) return;
         if (!ActionWindow.tryUse()) return;
-        hit();
+        hit(extra);
     }
 
     @EventTarget
     @EventPriority(1000)
     public void onMoveInput(MoveInputEvent event) {
+        if (this.resumeBlockSprint && autoBlockMode() && mc.player != null && mc.gui.screen() == null
+                && event.getForward() > 0F && !event.isSneaking() && !mc.player.horizontalCollision
+                && (!mc.player.isUsingItem() || requiresBlockSlowdown())) event.setSprint(true);
         if (this.sprintPaused && this.keepSprintMode.is("Grim")) event.setSprint(false);
     }
 
@@ -684,6 +737,7 @@ public class KillAura extends Module {
     }
 
     private void reset() {
+        resetPrediction();
         stopAutoBlock();
         if (!this.blocking) this.fullMode = null;
         this.target = null;
@@ -694,9 +748,9 @@ public class KillAura extends Module {
         clearRequest();
     }
 
-    private boolean hit() {
-        if (velocityOwnsAttacks()) return false;
+    private boolean hit(Velocity extra) {
         if (mc.player == null || mc.gameMode == null || mc.getConnection() == null || this.target == null) return false;
+        if (!ActionWindow.tryClaimAttack()) return false;
         this.trackingAttack = true;
         this.attackPacketAccepted = false;
         try {
@@ -705,12 +759,13 @@ public class KillAura extends Module {
             this.trackingAttack = false;
         }
         if (!this.attackPacketAccepted) return false;
+        if (extra != null) extra.onExtraAttackAccepted();
         if (this.swing.getValue()) mc.player.swing(InteractionHand.MAIN_HAND);
         this.sprintArmed = false;
         this.sprintTries = 0;
         this.firstHit = false;
         this.hasBlockedSinceAttack = false;
-        scheduleNextAttack(System.currentTimeMillis(), clickInterval());
+        if (extra == null) scheduleNextAttack(System.currentTimeMillis(), clickInterval());
         return true;
     }
 

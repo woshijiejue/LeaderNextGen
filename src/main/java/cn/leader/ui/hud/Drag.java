@@ -19,6 +19,7 @@ public abstract class Drag extends Module {
     protected float renderY;
     public float width;
     public float height;
+    private float drawingScale = 1F;
 
     public boolean dragging;
 
@@ -60,6 +61,14 @@ public abstract class Drag extends Module {
         return false;
     }
 
+    public boolean positionLocked() {
+        return false;
+    }
+
+    protected void moveHorizontal(float delta, float widthFraction) {
+        percentX += delta;
+    }
+
     protected float horizontalAnchor() {
         return isRightAnchored() ? 1F : 0F;
     }
@@ -76,7 +85,55 @@ public abstract class Drag extends Module {
         return renderY - height * verticalAnchor();
     }
 
+    protected final void fitToScreen() {
+        float left = Math.clamp(getLeft(), 0F, Math.max(0F, screenWidth() - width));
+        float top = Math.clamp(getTop(), 0F, Math.max(0F, screenHeight() - height));
+        renderX = left + width * horizontalAnchor();
+        renderY = top + height * verticalAnchor();
+    }
+
+    protected final float screenWidth() {
+        return mc.getWindow().getGuiScaledWidth() / drawingScale;
+    }
+
+    protected final float screenHeight() {
+        return mc.getWindow().getGuiScaledHeight() / drawingScale;
+    }
+
+    protected final float drawingScale() {
+        return drawingScale;
+    }
+
+    /** Draw in design units, then restore GUI-space coordinates for dragging and hit testing. */
+    public final void renderAtScale(Canvas canvas, float scale) {
+        if (scale == 1F) {
+            render(canvas);
+            return;
+        }
+        canvas.save();
+        drawingScale = scale;
+        renderX /= scale;
+        renderY /= scale;
+        width /= scale;
+        height /= scale;
+        try {
+            canvas.scale(scale, scale);
+            render(canvas);
+        } finally {
+            renderX *= scale;
+            renderY *= scale;
+            width *= scale;
+            height *= scale;
+            drawingScale = 1F;
+            canvas.restore();
+        }
+    }
+
     public final void onChatGUI(double mouseX, double mouseY, boolean dragAllowed) {
+        if (positionLocked()) {
+            dragging = false;
+            return;
+        }
         this.updatePos();
 
         float currentMouseX = (float) mouseX;
@@ -99,11 +156,10 @@ public abstract class Drag extends Module {
             float deltaPercentX = ((float)mouseX - this.lastMouseX) / scaledWidth;
             float deltaPercentY = ((float)mouseY - this.lastMouseY) / scaledHeight;
 
-            this.percentX += deltaPercentX;
-            this.percentY += deltaPercentY;
-
             float xFraction = Math.min(1F, width / scaledWidth);
             float yFraction = Math.min(1F, height / scaledHeight);
+            moveHorizontal(deltaPercentX, xFraction);
+            this.percentY += deltaPercentY;
             this.percentX = Math.clamp(this.percentX, xFraction * horizontalAnchor(),
                     1F - xFraction * (1F - horizontalAnchor()));
             this.percentY = Math.clamp(this.percentY, yFraction * verticalAnchor(),

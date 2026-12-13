@@ -2,7 +2,12 @@ package cn.leader.ui.font.base;
 
 import net.minecraft.ChatFormatting;
 import org.jetbrains.skija.Font;
+import org.jetbrains.skija.Path;
+import org.jetbrains.skija.Point;
 import org.jetbrains.skija.TextBlob;
+import org.jetbrains.skija.shaper.RunHandler;
+import org.jetbrains.skija.shaper.RunInfo;
+import org.jetbrains.skija.shaper.ShapingOptions;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -119,18 +124,94 @@ public class FontCache {
             float width = target.measureTextWidth(str);
             Float firstBaseline = blob.getFirstBaseline();
             float blobBaseline = firstBaseline == null ? 0.0F : firstBaseline;
-            list.add(new Segment(blob, color, width, fallback, blobBaseline));
+            list.add(new Segment(blob, str, color, width, fallback, blobBaseline));
             return width;
         }
 
         public void close() {
             for (Segment seg : segments) {
-                if (seg.blob() != null) {
-                    seg.blob().close();
-                }
+                seg.close();
             }
         }
     }
 
-    public record Segment(TextBlob blob, int color, float width, boolean fallback, float blobBaseline) {}
+    static final class Segment {
+        final TextBlob blob;
+        final int color;
+        final float width;
+        final boolean fallback;
+        final float blobBaseline;
+        private final String text;
+        private Path outline;
+        private boolean outlineResolved;
+
+        Segment(TextBlob blob, String text, int color, float width, boolean fallback, float blobBaseline) {
+            this.blob = blob;
+            this.text = text;
+            this.color = color;
+            this.width = width;
+            this.fallback = fallback;
+            this.blobBaseline = blobBaseline;
+        }
+
+        Path outline(SkiaFont font) {
+            if (!outlineResolved) {
+                Path path = new Path();
+                try {
+                    OutlineRuns runs = new OutlineRuns(path);
+                    font.getShaper().shape(text, fallback ? font.getFallback() : font.getFont(),
+                            ShapingOptions.DEFAULT, Float.MAX_VALUE, runs);
+                    if (runs.complete) outline = path;
+                } finally {
+                    if (outline == null) path.close();
+                }
+                outlineResolved = true;
+            }
+            return outline;
+        }
+
+        void close() {
+            blob.close();
+            if (outline != null) outline.close();
+        }
+    }
+
+    // ClickGUI labels are single lines. Build their paths from the shaped runs,
+    // including the actual fallback typeface selected for each run.
+    private static final class OutlineRuns implements RunHandler {
+        private final Path path;
+        private float advance;
+        private boolean complete = true;
+        private boolean started;
+
+        OutlineRuns(Path path) {
+            this.path = path;
+        }
+
+        @Override public void beginLine() {
+            if (started) complete = false;
+            started = true;
+        }
+        @Override public void runInfo(RunInfo info) {}
+        @Override public void commitRunInfo() {}
+        @Override public Point runOffset(RunInfo info) { return new Point(advance, 0F); }
+        @Override public void commitLine() {}
+
+        @Override
+        public void commitRun(RunInfo info, short[] glyphs, Point[] positions, int[] clusters) {
+            if (!complete) return;
+            try (Font font = info.getFont()) {
+                for (int i = 0; i < glyphs.length; i++) {
+                    try (Path glyph = font.getPath(glyphs[i])) {
+                        if (glyph == null) {
+                            complete = false;
+                            return;
+                        }
+                        if (!glyph.isEmpty()) path.addPath(glyph, positions[i].getX(), positions[i].getY());
+                    }
+                }
+            }
+            advance += info.getAdvanceX();
+        }
+    }
 }

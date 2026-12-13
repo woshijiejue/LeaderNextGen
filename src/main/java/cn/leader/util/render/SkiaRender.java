@@ -25,6 +25,7 @@ public final class SkiaRender {
     }
 
     public static void rect(Canvas canvas, float x, float y, float width, float height, int color) {
+        if (!(width > 0F && height > 0F) || !Float.isFinite(width) || !Float.isFinite(height)) return;
         canvas.drawRect(Rect.makeXYWH(x, y, width, height), fill(color));
     }
 
@@ -71,6 +72,19 @@ public final class SkiaRender {
         canvas.drawCircle(centerX, centerY, radius, fill(color));
     }
 
+    public static void circleOutline(Canvas canvas, float centerX, float centerY, float radius, float lineWidth, int color) {
+        canvas.drawCircle(centerX, centerY, radius, stroke(color, lineWidth));
+    }
+
+    public static void radialGradient(Canvas canvas, float centerX, float centerY, float radius, int inner, int outer) {
+        try (Shader shader = Shader.makeRadialGradient(centerX, centerY, radius, new int[]{inner, outer})) {
+            Paint paint = fill(0xFFFFFFFF);
+            paint.setShader(shader);
+            canvas.drawRect(Rect.makeXYWH(centerX - radius, centerY - radius, radius * 2F, radius * 2F), paint);
+            paint.setShader(null);
+        }
+    }
+
     public static void line(Canvas canvas, float x1, float y1, float x2, float y2, float width, int color) {
         Paint paint = stroke(color, width);
         paint.setStrokeCap(PaintStrokeCap.ROUND);
@@ -87,6 +101,15 @@ public final class SkiaRender {
             Paint paint = fill(color);
             paint.setMaskFilter(filter);
             canvas.drawRRect(RRect.makeXYWH(x, y, width, height, radius), paint);
+            paint.setMaskFilter(null);
+        }
+    }
+
+    public static void blurredPath(Canvas canvas, Path path, float blur, int color) {
+        try (MaskFilter filter = MaskFilter.makeBlur(FilterBlurMode.NORMAL, blur / 2.0F)) {
+            Paint paint = fill(color);
+            paint.setMaskFilter(filter);
+            canvas.drawPath(path, paint);
             paint.setMaskFilter(null);
         }
     }

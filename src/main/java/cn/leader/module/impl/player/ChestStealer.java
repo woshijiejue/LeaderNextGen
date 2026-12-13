@@ -26,7 +26,9 @@ import net.minecraft.world.item.StandingAndWallBlockItem;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 public final class ChestStealer extends Module {
@@ -43,7 +45,11 @@ public final class ChestStealer extends Module {
     private final Random random = new Random();
 
     private Screen lastScreen;
-    private boolean instantExecuted;
+    private boolean contentsSeen;
+    private int idleTicks;
+    private record StalledMove(ItemStack stack, int stateId, int retryAt, int attempts) {}
+    private final Map<Integer, StalledMove> stalledMoves = new HashMap<>();
+    private int nextDelay;
 
     public ChestStealer() {
         super("ChestStealer", Category.Player);
@@ -53,7 +59,6 @@ public final class ChestStealer extends Module {
     @Override
     public void onEnable() {
         this.lastScreen = null;
-        this.instantExecuted = false;
         this.timer.reset();
     }
 
@@ -62,7 +67,10 @@ public final class ChestStealer extends Module {
         Screen screen = mc.gui.screen();
         if (screen != this.lastScreen) {
             this.lastScreen = screen;
-            this.instantExecuted = false;
+            this.contentsSeen = false;
+            this.idleTicks = 0;
+            this.stalledMoves.clear();
+            this.nextDelay = randomDelay();
             if (screen instanceof AbstractContainerScreen<?> container && container.getMenu() instanceof ChestMenu) {
                 this.timer.reset();
             }
@@ -83,41 +91,62 @@ public final class ChestStealer extends Module {
         String ender = Component.translatable("container.enderchest").getString();
 
         boolean target = title.equals(chest) || title.equals(largeChest) || title.equals("Chest")
-                || (this.enderChest.getValue() && title.equals(ender));
+                || title.equals("Large Chest") || title.equals("箱子") || title.equals("大型箱子")
+                || (this.enderChest.getValue() && (title.equals(ender) || title.equals("Ender Chest") || title.equals("末影箱")));
         if (!target) return;
 
         boolean instant = this.minDelay.getValue() == 0.0F && this.maxDelay.getValue() == 0.0F;
-        if (!instant) this.instantExecuted = false;
-        int nextDelay = instant ? 0 : randomDelay();
-
-        if (isChestEmpty(menu)) {
-            closeChestWhenReady(nextDelay);
+        if (!menu.getCarried().isEmpty() || mc.player.isSpectator()) {
+            this.idleTicks = 0;
             return;
         }
-        if (this.instantExecuted || (instant && !menu.getCarried().isEmpty())) return;
-        if (!instant && !this.timer.hasTimeElapsed(nextDelay)) return;
-
         List<Integer> slots = new ArrayList<>();
+        boolean retryPending = false;
         for (int i = 0; i < menu.getRowCount() * 9; i++) {
-            slots.add(i);
+            ItemStack stack = menu.getSlot(i).getItem();
+            StalledMove stalled = this.stalledMoves.get(i);
+            if (stalled != null) {
+                if (menu.getStateId() != stalled.stateId() || !ItemStack.matches(stack, stalled.stack())) {
+                    this.stalledMoves.remove(i);
+                } else if (stalled.attempts() >= 2) {
+                    continue;
+                } else if (mc.player.tickCount < stalled.retryAt()) {
+                    retryPending = true;
+                    continue;
+                }
+            }
+            if (stack.isEmpty()) continue;
+            this.contentsSeen = true;
+            if (canLoot(menu, i)) slots.add(i);
+            else logSkip(menu, menu.getSlot(i).getItem());
         }
+        if (slots.isEmpty()) {
+            if (retryPending) return;
+            // An opened menu can be empty while its first contents update is in flight.
+            int settle = this.contentsSeen || menu.getStateId() != 0 ? 2 : 20;
+            if (++this.idleTicks >= settle) closeChestWhenReady(instant ? 0 : this.nextDelay);
+            return;
+        }
+        this.idleTicks = 0;
+        if (!instant && !this.timer.finished(this.nextDelay)) return;
         Collections.shuffle(slots, this.random);
 
         for (int slotId : slots) {
-            ItemStack stack = menu.getSlot(slotId).getItem();
-
-            if (!isItemUseful(stack) || !isBestItemInChest(menu, stack)) {
-                logSkip(menu, stack);
+            if (mc.gui.screen() != container || mc.player.containerMenu != menu || !menu.getCarried().isEmpty()) return;
+            if (!canLoot(menu, slotId)) continue;
+            ItemStack before = menu.getSlot(slotId).getItem().copy();
+            ClickSlotUtils.shiftClick(menu.containerId, slotId);
+            if (ItemStack.matches(before, menu.getSlot(slotId).getItem())) {
+                StalledMove last = this.stalledMoves.get(slotId);
+                this.stalledMoves.put(slotId, new StalledMove(before, menu.getStateId(),
+                        mc.player.tickCount + 4, last == null ? 1 : last.attempts() + 1));
                 continue;
             }
-            ClickSlotUtils.shiftClick(menu.containerId, slotId);
+            this.stalledMoves.remove(slotId);
             this.timer.reset();
-
+            this.nextDelay = randomDelay();
             if (!instant) return;
         }
-
-        this.instantExecuted = true;
-        if (isChestEmpty(menu)) closeChestWhenReady(0);
     }
 
     private void closeChestWhenReady(int nextDelay) {
@@ -195,11 +224,11 @@ public final class ChestStealer extends Module {
             return false;
         }
         if (stack.getItem() instanceof BlockItem && ItemUtils.isValidBlock(stack)
-                && InventoryUtils.getBlockCountInInventory() + stack.getCount() >= InvManager.maxBlockSize()) {
+                && InventoryUtils.getBlockCountInInventory() + stack.getCount() > InvManager.maxBlockSize()) {
             return false;
         }
         if (stack.getItem() == Items.ARROW
-                && InventoryUtils.getItemCount(Items.ARROW) + stack.getCount() >= InvManager.maxArrowSize()) {
+                && InventoryUtils.getItemCount(Items.ARROW) + stack.getCount() > InvManager.maxArrowSize()) {
             return false;
         }
         if (stack.getItem() instanceof FishingRodItem
@@ -209,7 +238,7 @@ public final class ChestStealer extends Module {
         if (stack.getItem() == Items.SNOWBALL || stack.getItem() == Items.EGG) {
             if (!InvManager.keepProjectiles()) return false;
             return InventoryUtils.getItemCount(Items.SNOWBALL) + InventoryUtils.getItemCount(Items.EGG)
-                    + stack.getCount() < InvManager.maxProjectileSize();
+                    + stack.getCount() <= InvManager.maxProjectileSize();
         }
 
         return !(stack.getItem() instanceof StandingAndWallBlockItem) && ItemUtils.isCommonItemUseful(stack);
@@ -235,8 +264,8 @@ public final class ChestStealer extends Module {
                         && InventoryUtils.getProtection(other) > InventoryUtils.getProtection(stack)) {
                     return false;
                 }
-            } else if ((stack.is(ItemTags.SWORDS) || stack.is(ItemTags.AXES))
-                    && (other.is(ItemTags.SWORDS) || other.is(ItemTags.AXES))) {
+            } else if ((stack.is(ItemTags.SWORDS) && other.is(ItemTags.SWORDS))
+                    || (stack.is(ItemTags.AXES) && other.is(ItemTags.AXES))) {
                 if (InventoryUtils.getWeaponScore(other) > InventoryUtils.getWeaponScore(stack)) {
                     return false;
                 }
@@ -254,15 +283,19 @@ public final class ChestStealer extends Module {
         return true;
     }
 
-    private boolean isChestEmpty(ChestMenu menu) {
-        for (int i = 0; i < menu.getRowCount() * 9; i++) {
-            ItemStack stack = menu.getSlot(i).getItem();
-            if (!stack.isEmpty() && isItemUseful(stack) && isBestItemInChest(menu, stack)) {
-                return false;
-            }
+    private boolean canLoot(ChestMenu menu, int slotId) {
+        var source = menu.getSlot(slotId);
+        ItemStack stack = source.getItem();
+        if (stack.isEmpty() || !source.mayPickup(mc.player) || !isItemUseful(stack)
+                || !isBestItemInChest(menu, stack)) return false;
+        for (int i = menu.getRowCount() * 9; i < menu.slots.size(); i++) {
+            var slot = menu.getSlot(i);
+            if (!slot.mayPlace(stack)) continue;
+            ItemStack current = slot.getItem();
+            if (current.isEmpty() || (ItemStack.isSameItemSameComponents(stack, current)
+                    && current.getCount() < slot.getMaxStackSize(stack))) return true;
         }
-
-        return true;
+        return false;
     }
 
     private static float bestToolScore(net.minecraft.tags.TagKey<net.minecraft.world.item.Item> tag) {

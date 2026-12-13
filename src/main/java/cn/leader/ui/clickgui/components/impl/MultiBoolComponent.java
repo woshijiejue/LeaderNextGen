@@ -5,6 +5,7 @@ import cn.leader.module.value.impl.MultiBoolValue;
 import cn.leader.ui.clickgui.components.ValueComponent;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.util.render.Fonts;
+import cn.leader.util.render.MonolithTheme;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
 import cn.leader.util.render.TerrainTheme;
@@ -28,39 +29,40 @@ public final class MultiBoolComponent extends ValueComponent {
     @Override
     public float render(Canvas canvas, float mouseX, float mouseY, float x, float y, float width, float alpha) {
         MultiBoolValue multi = (MultiBoolValue) getValue();
-        SkiaFont font = Fonts.regular(8.0F);
+        boolean terrain = TerrainTheme.active();
+        boolean monolith = !terrain && MonolithTheme.active();
+        SkiaFont font = monolith ? MonolithTheme.regular(7.5F) : Fonts.regular(8.0F);
         boolean hovered = hovered(mouseX, mouseY, x, y, width, HEADER_HEIGHT);
-        if (hovered) SkiaRender.roundRect(canvas, x, y, width, HEADER_HEIGHT, 3.0F,
-                SkiaRender.alpha(0xFFFFFFFF, 0.035F * alpha));
+        if (hovered) SkiaRender.roundRect(canvas, x, y, width, HEADER_HEIGHT, monolith ? MonolithTheme.CONTROL_RADIUS : 3.0F,
+                SkiaRender.alpha(monolith ? MonolithTheme.HOVER : 0xFFFFFFFF, (monolith ? 0.65F : 0.035F) * alpha));
 
         font.drawStringCenteredY(canvas, multi.getName(), x + 5.0F, y + HEADER_HEIGHT / 2.0F,
-                SkiaRender.alpha(0xFFC8C8D0, alpha), false);
+                SkiaRender.alpha(monolith ? MonolithTheme.MUTED : 0xFFC8C8D0, alpha), false);
         String indicator = expanded ? "−" : "+";
         font.drawStringCenteredY(canvas, indicator, x + width - 10.0F, y + HEADER_HEIGHT / 2.0F,
-                SkiaRender.alpha(0xFFA8A8B3, alpha), false);
+                SkiaRender.alpha(monolith ? (expanded ? MonolithTheme.ACCENT : MonolithTheme.SUBTLE) : 0xFFA8A8B3, alpha), false);
 
         float offset = HEADER_HEIGHT;
         if (expanded) {
-            boolean terrain = TerrainTheme.active();
-            int accent = terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0);
-            int inactive = terrain ? TerrainTheme.EDGE : 0xFF555560;
-            int tick = SkiaRender.alpha(terrain ? TerrainTheme.ACCENT_DARK : 0xFFFFFFFF, alpha);
+            int accent = terrain ? TerrainTheme.ACCENT : monolith ? MonolithTheme.ACCENT : PanelRenderer.accent(0);
+            int inactive = terrain ? TerrainTheme.EDGE : monolith ? MonolithTheme.TRACK : 0xFF555560;
+            int tick = SkiaRender.alpha(terrain ? TerrainTheme.ACCENT_DARK : monolith ? MonolithTheme.TEXT : 0xFFFFFFFF, alpha);
             for (BoolValue value : multi.getValues()) {
                 float rowY = y + offset;
+                boolean optHover = hovered(mouseX, mouseY, x, rowY, width, OPTION_HEIGHT);
                 SkiaRender.roundRect(canvas, x + 3.0F, rowY + 1.0F, width - 6.0F, OPTION_HEIGHT - 2.0F,
-                        3.0F, SkiaRender.alpha(0xFFFFFFFF, hovered(mouseX, mouseY, x, rowY, width, OPTION_HEIGHT) ? 0.04F * alpha : 0.015F * alpha));
+                        monolith ? MonolithTheme.CONTROL_RADIUS : 3.0F,
+                        SkiaRender.alpha(monolith ? MonolithTheme.SURFACE_ALT : 0xFFFFFFFF, (optHover ? (monolith ? 0.9F : 0.04F) : (monolith ? 0.45F : 0.015F)) * alpha));
                 float boxX = x + 7.0F;
                 float boxY = rowY + 4.0F;
-                SkiaRender.roundRect(canvas, boxX, boxY, 8.0F, 8.0F, 2.0F,
+                SkiaRender.roundRect(canvas, boxX, boxY, 8.0F, 8.0F, monolith ? 1.2F : 2.0F,
                         SkiaRender.alpha(value.getValue() ? accent : inactive, alpha));
                 if (value.getValue()) {
-                    SkiaRender.line(canvas, boxX + 2.0F, boxY + 4.0F, boxX + 3.5F, boxY + 5.5F, 1.0F,
-                            tick);
-                    SkiaRender.line(canvas, boxX + 3.5F, boxY + 5.5F, boxX + 6.5F, boxY + 2.5F, 1.0F,
-                            tick);
+                    SkiaRender.line(canvas, boxX + 2.0F, boxY + 4.0F, boxX + 3.5F, boxY + 5.5F, 1.0F, tick);
+                    SkiaRender.line(canvas, boxX + 3.5F, boxY + 5.5F, boxX + 6.5F, boxY + 2.5F, 1.0F, tick);
                 }
                 font.drawStringCenteredY(canvas, value.getName(), x + 20.0F, rowY + OPTION_HEIGHT / 2.0F,
-                        SkiaRender.alpha(value.getValue() ? 0xFFE9E9EF : 0xFF9A9AA6, alpha), false);
+                        SkiaRender.alpha(value.getValue() ? (monolith ? MonolithTheme.TEXT : 0xFFE9E9EF) : (monolith ? MonolithTheme.SUBTLE : 0xFF9A9AA6), alpha), false);
                 offset += OPTION_HEIGHT;
             }
         }

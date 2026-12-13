@@ -1,239 +1,209 @@
 package cn.leader.module.impl.visual;
 
-import cn.injection.accessor.GuiAccessor;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.ui.font.base.SkiaFont;
 import cn.leader.ui.hud.ColdMist;
+import cn.leader.ui.hud.RaindropGlass;
 import cn.leader.ui.hud.Drag;
+import cn.leader.ui.hud.EffectTimer;
 import cn.leader.util.render.Fonts;
+import cn.leader.util.render.MonolithTheme;
+import cn.leader.util.render.RaindropTheme;
 import cn.leader.util.render.PanelRenderer;
 import cn.leader.util.render.SkiaRender;
 import cn.leader.util.render.TerrainTheme;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.client.gui.Hud;
+import cn.leader.util.render.VioletTheme;
 import net.minecraft.client.gui.screens.ChatScreen;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
-import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import org.jetbrains.skija.Canvas;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 
 public final class PotionHUD extends Drag {
-    private final ModeValue style = new ModeValue("Style", "Classic", () -> !TerrainTheme.active(), "Classic", "Cold Mist");
-    private static final String[] ROMAN = {"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
-
-    private final BoolValue showDuration = new BoolValue("Duration", true);
-    private final BoolValue progressBar = new BoolValue("Progress Bar", false);
+    private final ModeValue style = new ModeValue("Style", MonolithTheme.NAME, () -> !TerrainTheme.active(),
+            MonolithTheme.NAME, "Classic", VioletTheme.NAME);
     private final BoolValue background = new BoolValue("Background", true);
-    private final BoolValue sortByDuration = new BoolValue("Sort By Duration", true);
-    private final BoolValue showHeader = new BoolValue("Header", false);
-    private final Map<Holder<MobEffect>, Integer> maxDurations = new HashMap<>();
+    private final BoolValue header = new BoolValue("Header", true);
+    private final IdentityHashMap<MobEffectInstance, EffectTimer> timers = new IdentityHashMap<>();
 
     public PotionHUD() {
         super("PotionHUD");
-        setDescription("Active status effects");
+        setDescription("Active potion effects");
         percentX = 0.01F;
-        percentY = 0.3F;
+        percentY = 0.28F;
+        setEnabled(true);
+    }
+
+    // Update even when the HUD is hidden, so opening a menu does not restart the rings.
+    public void tickTimers() {
+        if (mc.player == null) {
+            timers.clear();
+            return;
+        }
+        if (timers.isEmpty() && mc.player.getActiveEffects().isEmpty()) return;
+        timers.keySet().removeIf(effect -> mc.player.getEffect(effect.getEffect()) != effect);
+        for (var effect : mc.player.getActiveEffects()) progress(effect);
+    }
+
+    private float progress(MobEffectInstance effect) {
+        return timers.computeIfAbsent(effect, ignored -> new EffectTimer())
+                .remaining(effect.getDuration(), effect.getAmplifier());
     }
 
     @Override
     public void render(Canvas canvas) {
         if (mc.player == null) {
-            maxDurations.clear();
-            width = 0;
-            height = 0;
+            this.width = 0;
+            this.height = 0;
             return;
         }
 
-        List<MobEffectInstance> effects = new ArrayList<>(mc.player.getActiveEffects());
-        boolean terrain = TerrainTheme.active();
-        boolean coldMist = !terrain && (ColdMist.hudStyle() || style.is("Cold Mist"));
-        maxDurations.keySet().removeIf(effect -> effects.stream().noneMatch(e -> e.getEffect().equals(effect)));
-        if (effects.isEmpty()) {
-            if (mc.gui.screen() instanceof ChatScreen) {
-                width = terrain ? 88 : 104;
-                height = terrain ? 15 : 18;
-                if (coldMist) ColdMist.panel(canvas, renderX, renderY, width, height, 0.9F);
-                else drawBackground(canvas, terrain);
-                Fonts.regular(8.0F).drawStringCenteredY(canvas, "No effects", renderX + 7.0F,
-                        renderY + height / 2.0F, terrain ? TerrainTheme.MUTED : 0xFFAAAAB3, terrain);
-                return;
+        boolean raindrop = RaindropTheme.active();
+        List<Row> rows = new ArrayList<>();
+        for (MobEffectInstance effect : mc.player.getActiveEffects()) {
+            String name = effect.getEffect().value().getDisplayName().getString();
+            if (effect.getAmplifier() > 0) {
+                name += " " + roman(effect.getAmplifier() + 1);
             }
+            int color = 0xFF000000 | effect.getEffect().value().getColor();
+            if (raindrop && effect.getEffect().equals(MobEffects.SPEED)) color = RaindropGlass.CYAN;
+            rows.add(new Row(name, raindrop ? "" : formatDuration(effect), color, raindrop ? progress(effect) : 1F));
+        }
+
+        if (rows.isEmpty() && mc.gui.screen() instanceof ChatScreen) {
+            if (raindrop) rows.add(new Row("Speed", "", RaindropGlass.CYAN, 0.75F));
+            else {
+                rows.add(new Row("Speed II", "01:45", 0xFF7CAFC6, 1F));
+                rows.add(new Row("Strength", "00:52", 0xFF932423, 1F));
+            }
+        }
+
+        if (rows.isEmpty()) {
+            this.width = 0;
+            this.height = 0;
+            return;
+        }
+
+        rows.sort(Comparator.comparing(Row::name));
+        if (raindrop) {
+            var font = Fonts.medium(5.8F);
             width = 0;
-            height = 0;
+            for (Row row : rows) width = Math.max(width, 29F + font.getStringWidth(row.name()));
+            height = 24F * rows.size() + 2F * (rows.size() - 1);
+            fitToScreen();
+            float top = renderY;
+            for (Row row : rows) {
+                if (background.getValue()) ColdMist.panel(canvas, renderX, top, width, 24F, 1F);
+                RaindropGlass.ring(canvas, renderX + 11F, top + 12F, 5.1F, row.color(),
+                        instance.getSkiaManager().raindropHudEffects(), row.remaining());
+                font.drawStringCenteredY(canvas, row.name(), renderX + 21F, top + 12F, RaindropGlass.TEXT, true);
+                top += 26F;
+            }
             return;
         }
 
-        if (sortByDuration.getValue()) {
-            effects.sort(Comparator.comparingInt((MobEffectInstance effect) ->
-                    effect.isInfiniteDuration() ? Integer.MAX_VALUE : effect.getDuration())
-                    .reversed().thenComparing(MobEffectInstance::getDescriptionId));
+        boolean terrain = TerrainTheme.active();
+        boolean violet = !terrain && (VioletTheme.hudStyle() || style.is(VioletTheme.NAME));
+        boolean monolith = !terrain && !violet && (MonolithTheme.hudStyle() || style.is(MonolithTheme.NAME));
+        SkiaFont nameFont = violet ? VioletTheme.font(8F)
+                : monolith ? MonolithTheme.regular(7.8F)
+                : Fonts.regular(terrain ? 7.5F : 8.5F);
+        SkiaFont timeFont = violet ? VioletTheme.font(8F)
+                : monolith ? MonolithTheme.mono(7.2F)
+                : terrain ? TerrainTheme.mono(7.5F) : Fonts.number(8.5F);
+        boolean shadow = terrain || (!monolith && Fonts.shadow());
+
+        float padding = terrain ? 4F : violet || monolith ? 6F : 7F;
+        float rowHeight = terrain ? 11F : monolith ? 12.5F : violet ? 13F : 15F;
+        boolean drawHeader = header.getValue();
+        float headerHeight = drawHeader ? (terrain ? 11F : monolith ? 13F : violet ? 14F : 17F) : 0F;
+        float marker = monolith ? 7.0F : 10.0F;
+
+        float nameWidth = 0;
+        float timeWidth = 0;
+        for (Row row : rows) {
+            nameWidth = Math.max(nameWidth, nameFont.getStringWidth(row.name()));
+            timeWidth = Math.max(timeWidth, timeFont.getStringWidth(row.duration()));
         }
 
-        if (coldMist) {
-            renderColdMist(canvas, effects);
-            return;
+        this.width = Math.max(terrain ? 82F : 96F, padding * 2 + marker + nameWidth + (terrain ? 9F : 12F) + timeWidth);
+        this.height = padding * 2 + headerHeight + rowHeight * rows.size();
+        if (violet || monolith) fitToScreen();
+
+        if (background.getValue()) {
+            if (terrain) PanelRenderer.terrainPanel(canvas, renderX, renderY, width, height, 1F);
+            else if (violet) VioletTheme.panel(canvas, renderX, renderY, width, height, 1F);
+            else if (monolith) MonolithTheme.panel(canvas, renderX, renderY, width, height, 1F, true);
+            else PanelRenderer.panel(canvas, renderX, renderY, width, height);
         }
 
-        SkiaFont nameFont = Fonts.regular(terrain ? 7.5F : 8F);
-        SkiaFont timeFont = terrain ? TerrainTheme.mono(7F) : Fonts.number(7.5F);
-        float padding = terrain ? 4.0F : 6.0F;
-        float headerHeight = showHeader.getValue() ? (terrain ? 11F : 15F) : 0;
-        float rowHeight = terrain ? 15F : 20F;
-        if (progressBar.getValue()) rowHeight += terrain ? 3F : 4F;
-        int iconSize = terrain ? 12 : 16;
-        float iconInset = terrain ? 17F : 22F;
-        float nameWidth = 0.0F;
-        float timeWidth = 0.0F;
-        for (MobEffectInstance effect : effects) {
-            nameWidth = Math.max(nameWidth, nameFont.getStringWidth(name(effect)));
-            if (showDuration.getValue()) timeWidth = Math.max(timeWidth, timeFont.getStringWidth(duration(effect)));
-        }
-
-        width = Math.max(terrain ? 110F : 138F, padding * 2.0F + iconInset + nameWidth + timeWidth + 10.0F);
-        height = padding * 2.0F + headerHeight + rowHeight * effects.size();
-        drawBackground(canvas, terrain);
-
-        // Text/background use Skia; vanilla effect icons are queued into the GUI
-        // render state and drawn after the Skia HUD, like the TargetHUD skin.
-        GuiGraphicsExtractor graphics = new GuiGraphicsExtractor(mc,
-                ((GuiAccessor) (Object) mc.gui).clientbase$getGuiRenderState(),
-                mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
-
-        if (showHeader.getValue()) {
-            Fonts.medium(7.0F).drawStringCenteredY(canvas, "EFFECTS", renderX + padding,
-                    renderY + padding + headerHeight / 2.0F, terrain ? TerrainTheme.ACCENT : PanelRenderer.accent(0), terrain);
-            SkiaRender.line(canvas, renderX + padding + 35.0F, renderY + padding + headerHeight - 1.0F,
-                    renderX + width - padding, renderY + padding + headerHeight - 1.0F,
-                    0.6F, terrain ? TerrainTheme.RULE : 0x28FFFFFF);
+        if (drawHeader) {
+            float headerTop = renderY + padding;
+            float headerCenter = headerTop + headerHeight / 2.0F;
+            if (monolith) {
+                SkiaRender.rect(canvas, renderX + padding, headerCenter - 2.2F, 3.5F, 3.5F, MonolithTheme.ACCENT);
+                MonolithTheme.monoBold(6.8F).drawStringCenteredY(canvas, "EFFECTS", renderX + padding + 6.5F,
+                        headerCenter, MonolithTheme.TEXT, false);
+                SkiaRender.rect(canvas, renderX + padding, headerTop + headerHeight - 1.0F,
+                        this.width - padding * 2F, 0.6F, MonolithTheme.RULE);
+            } else {
+                SkiaFont heading = violet ? VioletTheme.semibold(8F) : Fonts.semibold(terrain ? 7F : 8F);
+                heading.drawStringCenteredY(canvas, terrain ? "效果" : violet ? "Effects" : "EFFECTS", renderX + padding, headerCenter,
+                        terrain ? TerrainTheme.ACCENT : violet ? VioletTheme.TEXT : PanelRenderer.accent(0), shadow);
+                SkiaRender.line(canvas, renderX + padding, headerTop + headerHeight - 1.0F, renderX + this.width - padding,
+                        headerTop + headerHeight - 1.0F, 0.5F, terrain ? TerrainTheme.RULE : 0x24FFFFFF);
+            }
         }
 
         float y = renderY + padding + headerHeight;
-        for (int index = 0; index < effects.size(); index++) {
-            MobEffectInstance effect = effects.get(index);
-            int color = effect.getEffect().value().getColor() | 0xFF000000;
+        int index = 0;
+        for (Row row : rows) {
             float centerY = y + rowHeight / 2.0F;
-
-            String effectName = name(effect);
-            Identifier effectId = BuiltInRegistries.MOB_EFFECT.getKey(effect.getEffect().value());
-            if (effectId != null) {
-                Identifier texture = Identifier.fromNamespaceAndPath(effectId.getNamespace(),
-                        "textures/mob_effect/" + effectId.getPath() + ".png");
-                graphics.blit(RenderPipelines.GUI_TEXTURED, texture,
-                        Math.round(renderX + padding), Math.round(centerY - iconSize / 2F),
-                        0.0F, 0.0F, iconSize, iconSize, 18, 18, 18, 18, 0xFFFFFFFF);
-            }
-            float nameX = renderX + padding + iconInset;
-            float timeSpace = showDuration.getValue() ? timeWidth + 5.0F : 0.0F;
-            nameFont.drawStringCenteredY(canvas, trim(nameFont, effectName,
-                            Math.max(20.0F, width - padding - (nameX - renderX) - timeSpace)),
-                    nameX, centerY, effect.isInfiniteDuration() ? 0xFFFFD27A : terrain ? TerrainTheme.TEXT : 0xFFE4E4E8, terrain);
-
-            if (showDuration.getValue()) {
-                String time = duration(effect);
-                int timeColor = effect.isInfiniteDuration() ? 0xFFFFD27A
-                        : effect.getDuration() <= 100 ? 0xFFFF9999 : terrain ? TerrainTheme.MUTED : 0xFFA9A9B2;
-                timeFont.drawStringCenteredY(canvas, time,
-                        renderX + width - padding - timeFont.getStringWidth(time), centerY, timeColor, terrain);
-            }
-
-            if (progressBar.getValue()) {
-                float ratio = durationFraction(effect);
-                float barX = nameX;
-                float barWidth = width - padding * 2.0F - iconInset;
-                SkiaRender.roundRect(canvas, barX, y + rowHeight - 3.0F, barWidth, 1.0F, 0.5F, 0x35FFFFFF);
-                if (ratio > 0.0F) {
-                    SkiaRender.roundRect(canvas, barX, y + rowHeight - 3.0F,
-                            barWidth * ratio, 1.0F, 0.5F, SkiaRender.alpha(color, 0.9F));
+            if (monolith) {
+                if (index > 0) {
+                    SkiaRender.rect(canvas, renderX + padding, y, width - padding * 2F, 0.5F, MonolithTheme.RULE);
                 }
+                SkiaRender.rect(canvas, renderX + padding, centerY - 3.5F, 2.0F, 7.0F, row.color());
+                nameFont.drawStringCenteredY(canvas, row.name(), renderX + padding + marker, centerY,
+                        MonolithTheme.TEXT, false);
+                timeFont.drawStringCenteredY(canvas, row.duration(),
+                        renderX + width - padding - timeFont.getStringWidth(row.duration()), centerY,
+                        MonolithTheme.MUTED, false);
+            } else {
+                SkiaRender.circle(canvas, renderX + padding + 3.0F, centerY, 2.5F, row.color());
+                nameFont.drawStringCenteredY(canvas, row.name(), renderX + padding + marker, centerY,
+                        terrain ? TerrainTheme.TEXT : violet ? VioletTheme.TEXT : 0xFFEFEFF2, shadow);
+                timeFont.drawStringCenteredY(canvas, row.duration(),
+                        renderX + width - padding - timeFont.getStringWidth(row.duration()), centerY,
+                        terrain ? TerrainTheme.MUTED : violet ? VioletTheme.MUTED : 0xFFB5B5BE, shadow);
             }
             y += rowHeight;
+            index++;
         }
     }
 
-    private void renderColdMist(Canvas canvas, List<MobEffectInstance> effects) {
-        GuiGraphicsExtractor graphics = new GuiGraphicsExtractor(mc,
-                ((GuiAccessor) (Object) mc.gui).clientbase$getGuiRenderState(),
-                mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight());
-        SkiaFont nameFont = Fonts.medium(7.5F);
-        SkiaFont timeFont = Fonts.number(6.5F);
-        float y = renderY;
-        width = 0;
-        for (MobEffectInstance effect : effects) {
-            if (y + 15F > mc.getWindow().getGuiScaledHeight()) break;
-            String label = trim(nameFont, name(effect), 100F);
-            String remaining = showDuration.getValue() ? duration(effect) : "";
-            float timeWidth = remaining.isEmpty() ? 0F : timeFont.getStringWidth(remaining) + 5F;
-            float rowWidth = 23F + nameFont.getStringWidth(label) + timeWidth;
-            if (background.getValue()) {
-                float remainingFraction = progressBar.getValue() ? durationFraction(effect) : 0F;
-                ColdMist.panel(canvas, renderX, y, rowWidth, 15F, 0.85F, remainingFraction);
-            }
-            graphics.blitSprite(RenderPipelines.GUI_TEXTURED, Hud.getMobEffectSprite(effect.getEffect()),
-                    Math.round(renderX + 4F), Math.round(y + 2F), 11, 11);
-            nameFont.drawStringCenteredY(canvas, label, renderX + 18F, y + 7.5F, ColdMist.TEXT, false);
-            if (!remaining.isEmpty()) {
-                timeFont.drawStringCenteredY(canvas, remaining, renderX + rowWidth - timeWidth, y + 7.5F,
-                        ColdMist.SECONDARY, false);
-            }
-            width = Math.max(width, rowWidth);
-            y += 17F;
-        }
-        height = y == renderY ? 0 : y - renderY - 2F;
+    private static String formatDuration(MobEffectInstance effect) {
+        if (effect.isInfiniteDuration()) return "∞";
+        int seconds = Math.max(0, effect.getDuration() / 20);
+        int minutes = seconds / 60;
+        return String.format(java.util.Locale.ROOT, "%02d:%02d", minutes, seconds % 60);
     }
 
-    private float durationFraction(MobEffectInstance effect) {
-        if (effect.isInfiniteDuration()) return 1F;
-        int current = Math.max(0, effect.getDuration());
-        int max = maxDurations.merge(effect.getEffect(), Math.max(1, current), Math::max);
-        return current / (float) max;
+    private static String roman(int value) {
+        return switch (value) {
+            case 2 -> "II";
+            case 3 -> "III";
+            case 4 -> "IV";
+            case 5 -> "V";
+            default -> String.valueOf(value);
+        };
     }
 
-    private void drawBackground(Canvas canvas, boolean terrain) {
-        if (!background.getValue()) return;
-        if (terrain) {
-            PanelRenderer.terrainPanel(canvas, renderX, renderY, width, height, 1F);
-            return;
-        }
-        int accent = PanelRenderer.accent(0);
-        PanelRenderer.panel(canvas, renderX, renderY, width, height,
-                Math.min(5.0F, PanelRenderer.radius()), 1.0F, accent, true);
-        SkiaRender.horizontalGradient(canvas, renderX, renderY, width, 1.5F, 0,
-                SkiaRender.alpha(accent, 0.9F), SkiaRender.alpha(PanelRenderer.accent(5), 0.9F));
-    }
-
-    private static String trim(SkiaFont font, String text, float maxWidth) {
-        if (font.getStringWidth(text) <= maxWidth) return text;
-        String result = text;
-        while (result.length() > 1 && font.getStringWidth(result + "...") > maxWidth) {
-            result = result.substring(0, result.offsetByCodePoints(result.length(), -1));
-        }
-        return result + "...";
-    }
-
-    private String name(MobEffectInstance effect) {
-        String name = Component.translatable(effect.getDescriptionId()).getString();
-        int amplifier = effect.getAmplifier();
-        return amplifier > 0 ? name + " " + roman(amplifier + 1) : name;
-    }
-
-    private String duration(MobEffectInstance effect) {
-        if (effect.isInfiniteDuration()) return "INF";
-        int totalSeconds = effect.getDuration() / 20;
-        return String.format("%d:%02d", totalSeconds / 60, totalSeconds % 60);
-    }
-
-    private String roman(int value) {
-        return value < ROMAN.length ? ROMAN[value] : String.valueOf(value);
+    private record Row(String name, String duration, int color, float remaining) {
     }
 }

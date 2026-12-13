@@ -1,0 +1,87 @@
+import java.security.MessageDigest
+
+def webViewVersion = '1.0.3912.50'
+def webViewHash = '8dd696301d8e5ad8389f26b636329bbf35754b793974e82168b1f6dda234eb07'
+def sdk = layout.projectDirectory.file(".gradle/netease-web-login/webview-${webViewVersion}.nupkg")
+def helperSource = layout.projectDirectory.file('src/neteaseWebLogin/NetEaseWebLogin.cs')
+def resources = layout.buildDirectory.dir('generated/neteaseWebLogin')
+def windows = System.getProperty('os.name').startsWith('Windows')
+
+def buildNetEaseWebLogin = tasks.register('buildNetEaseWebLogin') {
+    inputs.file(helperSource)
+    inputs.property('webViewVersion', webViewVersion)
+    inputs.property('webViewHash', webViewHash)
+    outputs.dir(resources)
+    onlyIf { windows }
+    doLast {
+        File archive = sdk.asFile
+        if (!archive.isFile()) {
+            if (gradle.startParameter.offline) {
+                throw new GradleException('The NetEase WebView2 SDK is missing. Build once without --offline to download it.')
+            }
+            archive.parentFile.mkdirs()
+            String packageName = "microsoft.web.webview2.${webViewVersion}.nupkg"
+            URL url = URI.create("https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${webViewVersion}/${packageName}").toURL()
+            def connection = url.openConnection()
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            File download = new File(archive.parentFile, archive.name + '.download')
+            try {
+                connection.getInputStream().withCloseable { input ->
+                    download.withOutputStream { output -> input.transferTo(output) }
+                }
+                verifyWebViewSdk(download, webViewHash)
+                java.nio.file.Files.move(download.toPath(), archive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                download.delete()
+            }
+        }
+        verifyWebViewSdk(archive, webViewHash)
+
+        File destination = resources.get().dir('netease-web-login/windows-x64').asFile
+        destination.mkdirs()
+        copy {
+            from zipTree(archive)
+            include 'lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
+                    'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt'
+            eachFile { path = name }
+            includeEmptyDirs = false
+            into destination
+        }
+
+        File dotnet = new File(System.getenv('ProgramFiles'), 'dotnet/dotnet.exe')
+        if (!dotnet.isFile()) throw new GradleException('A .NET SDK is required to build NetEase web login.')
+        String sdkVersion = runNetEaseCompiler([dotnet.absolutePath, '--version'], destination).trim()
+        File compiler = new File(dotnet.parentFile, "sdk/${sdkVersion}/Roslyn/bincore/csc.dll")
+        File framework = new File(System.getenv('WINDIR'), 'Microsoft.NET/Framework64/v4.0.30319')
+        def arguments = [dotnet.absolutePath, compiler.absolutePath, '/nologo', '/target:winexe', '/platform:x64',
+                '/nostdlib+', '/deterministic+', '/utf8output',
+                "/out:${new File(destination, 'NetEaseWebLogin.exe')}",
+                "/reference:${new File(destination, 'Microsoft.Web.WebView2.Core.dll')}",
+                "/reference:${new File(destination, 'Microsoft.Web.WebView2.WinForms.dll')}",
+                helperSource.asFile.absolutePath].collect { it.toString() }
+        for (String assembly : ['mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms']) {
+            arguments.add("/reference:${new File(framework, assembly + '.dll')}".toString())
+        }
+        runNetEaseCompiler(arguments, destination)
+    }
+}
+
+static void verifyWebViewSdk(File archive, String expected) {
+    String actual = MessageDigest.getInstance('SHA-256').digest(archive.bytes).encodeHex().toString()
+    if (actual != expected) throw new GradleException("WebView2 SDK SHA-256 mismatch at ${archive}")
+}
+
+static String runNetEaseCompiler(List<String> arguments, File directory) {
+    def process = new ProcessBuilder(arguments).directory(directory).redirectErrorStream(true).start()
+    String output = process.inputStream.withCloseable { it.getText('UTF-8') }
+    if (process.waitFor() != 0) throw new GradleException("NetEase web login helper compilation failed:\n${output}")
+    return output
+}
+
+if (windows) {
+    tasks.named('processResources') {
+        dependsOn buildNetEaseWebLogin
+        from resources
+    }
+}
