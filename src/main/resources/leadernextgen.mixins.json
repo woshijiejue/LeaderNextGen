@@ -8,6 +8,8 @@
   ],
   "client": [
     "MixinAbstractContainerScreen",
+    "MixinAmunixBundle",
+    "MixinAmunixPacket",
     "MixinBiome",
     "MixinCamera",
     "MixinCameraTeleport",
@@ -38,6 +40,7 @@
     "MixinServerPackDownloader",
     "MixinWindow",
     "MixinWeatherEffectRenderer",
+    "accessor.AmunixPlayerAccessor",
       "accessor.ClientWorldAccessor",
       "accessor.GuiAccessor",
       "accessor.LivingEntityAccessor",

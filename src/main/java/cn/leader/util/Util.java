@@ -20,7 +20,12 @@ public final class Util implements IMinecraft{
     }
 
     public static void debug(String message) {
-        addChatMessage(ChatFormatting.DARK_GRAY + "[" + ChatFormatting.RED + "Debug" + ChatFormatting.DARK_GRAY + "] " + ChatFormatting.RESET + message);
+        debug("§b", "§r" + message);
+    }
+
+    public static void debug(String color, String message) {
+        if (mc.player == null) return;
+        addChatMessage(color + "[Leader " + mc.player.tickCount + "] " + message);
     }
 
     public static String getIGN() {

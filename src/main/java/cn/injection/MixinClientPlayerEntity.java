@@ -4,6 +4,8 @@ import cn.leader.Client;
 import cn.leader.event.impl.*;
 import cn.leader.manager.RotationManager;
 import cn.leader.module.impl.combat.KillAura;
+import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.movement.NoSlow;
 import cn.leader.util.IMinecraft;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
@@ -68,6 +70,11 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
         super(world, profile);
     }
 
+    @Inject(method = {"startUsingItem", "stopUsingItem", "onSyncedDataUpdated"}, at = @At("RETURN"))
+    private void leader$observeBlock(CallbackInfo ci) {
+        if ((Object) this == mc.player) BlockDebug.sample();
+    }
+
     @Inject(method = "tick", at = @At("HEAD"))
     private void tick(final CallbackInfo ci) {
         Client.instance.announce();
@@ -99,6 +106,7 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
     @ModifyExpressionValue(method = "modifyInput", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/player/LocalPlayer;isUsingItem()Z"))
     private boolean leader$useItemForMovement(boolean usingItem) {
+        if (AmunixVelocity.ownsActions()) return usingItem;
         if (usingItem) return true;
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
         return aura != null && aura.appliesSwordSlowdown();
@@ -121,6 +129,7 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
 
     @Inject(method = "isSlowDueToUsingItem", at = @At("RETURN"), cancellable = true)
     private void allowItemSprint(CallbackInfoReturnable<Boolean> cir) {
+        if (AmunixVelocity.ownsActions()) return;
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
         if (aura != null && aura.isEnabled()) {
             if (aura.allowsItemSprint()) {

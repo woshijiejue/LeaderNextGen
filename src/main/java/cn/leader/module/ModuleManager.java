@@ -9,6 +9,7 @@ import cn.leader.module.impl.combat.AutoProjectiles;
 import cn.leader.module.impl.combat.AutoWeapon;
 import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.combat.Velocity;
+import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.misc.Disabler;
 import cn.leader.module.impl.misc.Timer;
 import cn.leader.module.impl.movement.FastWeb;
@@ -43,6 +44,7 @@ public class ModuleManager implements IMinecraft {
                  new Sprint(),
                  new Timer(),
                  new Disabler(),
+                 new BlockDebug(),
                  new NoJumpDelay(),
                  new Velocity(),
                   new ClickGUI(),

@@ -161,7 +161,7 @@ public final class ChestStealer extends Module {
         if (!this.debug.getValue() || stack.isEmpty()) return;
         if (!stack.is(ItemTags.SWORDS) && !stack.is(ItemTags.AXES)) return;
 
-        Util.log("[Chest] skip " + stack.getHoverName().getString()
+        Util.debug("[Chest] skip " + stack.getHoverName().getString()
                 + " score=" + InventoryUtils.getWeaponScore(stack)
                 + " best=" + (stack.is(ItemTags.AXES) ? InventoryUtils.getBestAxeWeaponScore()
                 : InventoryUtils.getBestSwordWeaponScore())

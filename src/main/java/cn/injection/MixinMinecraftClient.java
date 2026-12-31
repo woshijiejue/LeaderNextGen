@@ -6,6 +6,7 @@ import cn.leader.event.impl.WorldEvent;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.Util;
 import cn.leader.module.impl.combat.KillAura;
+import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.module.impl.movement.NoSlow;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.world.entity.player.Player;
@@ -16,8 +17,10 @@ import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Minecraft.class)
 public abstract class MixinMinecraftClient implements IMinecraft {
@@ -40,6 +43,7 @@ public abstract class MixinMinecraftClient implements IMinecraft {
 
     @Inject(method = "tick", at = @At("HEAD"))
     private void tick(CallbackInfo ci) {
+        AmunixVelocity.tick();
         if (mc.player == null || mc.level == null) return;
 
         if (mc.player.onGround()) {
@@ -57,6 +61,28 @@ public abstract class MixinMinecraftClient implements IMinecraft {
     private void setWorld(ClientLevel world, CallbackInfo ci) {
         Client.instance.getEventManager().call(new WorldEvent(world));
     }
+
+    @Inject(method = {"clearClientLevel", "disconnect(Lnet/minecraft/client/gui/screens/Screen;ZZ)V"}, at = @At("HEAD"))
+    private void amunix$disconnect(CallbackInfo ci) {
+        AmunixVelocity.disconnect();
+    }
+
+    @Inject(method = "handleKeybinds", at = @At("HEAD"))
+    private void amunix$click(CallbackInfo ci) {
+        AmunixVelocity.click();
+    }
+
+    @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
+    private void amunix$reserveAttack(CallbackInfoReturnable<Boolean> cir) {
+        if (AmunixVelocity.ownsActions()) cir.setReturnValue(false);
+    }
+
+    @ModifyArg(method = "handleKeybinds", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/Minecraft;continueAttack(Z)V"), index = 0)
+    private boolean amunix$pauseMining(boolean held) {
+        return held && !AmunixVelocity.ownsActions();
+    }
+
     @Redirect(method = "handleKeybinds", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;releaseUsingItem(Lnet/minecraft/world/entity/player/Player;)V"))
     private void retainAutoBlock(MultiPlayerGameMode gameMode, Player player) {
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
@@ -65,6 +91,10 @@ public abstract class MixinMinecraftClient implements IMinecraft {
 
     @Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
     private void avoidDuplicateAutoBlock(CallbackInfo ci) {
+        if (AmunixVelocity.ownsActions()) {
+            ci.cancel();
+            return;
+        }
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
         NoSlow noSlow = instance.getModuleManager().getModule(NoSlow.class);
         if ((aura != null && aura.shouldCancelUseInput()) || (noSlow != null && noSlow.waitingForSwordUse())) ci.cancel();

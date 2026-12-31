@@ -109,6 +109,7 @@ public class KillAura extends Module {
     private float[] aimRotation;
     private long nextAttackAt;
     private boolean sprintPaused;
+    private boolean keepSprintSuspended;
     private boolean sprintArmed;
     private int sprintTries;
     private final SprintRecovery sprintRecovery = new SprintRecovery();
@@ -171,6 +172,17 @@ public class KillAura extends Module {
             reset();
             return;
         }
+        // Sample before LocalPlayer increments tickCount. Combat and input must
+        // agree on the last paused tick, including a turn handed back by Velocity.
+        boolean pause = knockbackPauseEnabled()
+                && AmunixVelocity.withinReducePause(knockbackPauseTicks.getValue().intValue());
+        if (pause) beforeReduce();
+        else keepSprintSuspended = false;
+        if (AmunixVelocity.ownsActions()) {
+            // RotationManager consumes requests every tick, including ticks spent buffering.
+            updateAim(true);
+            return;
+        }
         if (!autoBlockMode()) {
             guard.stop();
             resetPrediction();
@@ -185,6 +197,11 @@ public class KillAura extends Module {
         }
         this.sprintArmed = this.sprintPaused;
         this.sprintPaused = false;
+        updateAim(false);
+        this.combatPrepared = true;
+    }
+
+    private void updateAim(boolean aimOnly) {
         this.target = selectTarget(attackRange());
         if (this.target != this.lastTarget) {
             this.lastTarget = this.target;
@@ -197,16 +214,16 @@ public class KillAura extends Module {
             clearRequest();
         } else {
             this.aimRotation = RotationUtil.getRotations(aimPoint(aimTarget));
-            boolean ready = attackReady(autoBlockMode(), pendingExtraAttack());
+            boolean combatPriority = aimOnly || attackReady(autoBlockMode(), pendingExtraAttack());
             instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction(),
-                    SmoothMode.LINEAR, ready ? Priority.COMBAT : Priority.MEDIUM);
+                    SmoothMode.LINEAR, combatPriority ? Priority.COMBAT : Priority.MEDIUM);
         }
-        this.combatPrepared = true;
     }
 
     @EventTarget
     @EventPriority(1100)
     public void onCombatUpdate(UpdateEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (event.isCancelled() || !this.combatPrepared) {
             guard.stop();
             return;
@@ -233,8 +250,31 @@ public class KillAura extends Module {
         return isEnabled() && autoBlockMode();
     }
 
+    public boolean holdingGuard() {
+        return guard.holding();
+    }
+
     boolean hasBlockWindow() {
         return ownsFullAutoBlock() && (guard.holding() || guard.buffering());
+    }
+
+    // Read-only probe: wantsBlock() consumes new swings and changes the prediction window.
+    boolean needsGuardTurn() {
+        if (!ownsFullAutoBlock() || mc.player == null || mc.level == null) return false;
+        if (hasBlockWindow() || guard.moving()) return true;
+        if (mc.gameMode == null || mc.gui.screen() != null || mc.player.isPassenger()
+                || mc.gameMode.isDestroying() || scaffoldBusy() || getModule(Blink.class).isEnabled()
+                || !eligibleToBlock()) return false;
+        if (!predictIncomingHit.getValue()) return hasBlockTarget();
+        if (!canTakeIncomingDamage()) return false;
+        if (predictedAttacker != null) return mc.player.tickCount < blockUntil
+                && isNearbyThreat(predictedAttacker) && isLookingAtLocalPlayer(predictedAttacker);
+        if (mc.player.tickCount < nextBlockTick) return false;
+        for (Player other : mc.level.players()) {
+            if (other != mc.player && other.swinging && isNewSwing(other.swingTime, lastPlayerSwingTicks.get(other.getId()))
+                    && isNearbyThreat(other) && isLookingAtLocalPlayer(other)) return true;
+        }
+        return false;
     }
 
     public boolean shouldRenderSwordBlock() {
@@ -278,19 +318,23 @@ public class KillAura extends Module {
         return mc.player.getMainHandItem().getOrDefault(DataComponents.USE_EFFECTS, UseEffects.DEFAULT);
     }
 
+    private boolean eligibleToBlock() {
+        return mc.player.getMainHandItem().is(ItemTags.SWORDS)
+                && !mc.player.getCooldowns().isOnCooldown(mc.player.getMainHandItem())
+                && (!requireRightClick.getValue() || mc.options.keyUse.isDown())
+                && (!mc.player.isUsingItem() || guard.retainsInput());
+    }
+
     private void updatePrediction() {
         NoSlow noSlow = getModule(NoSlow.class);
         noSlow.yieldForAutoBlock();
-        if (getModule(Blink.class).isEnabled() || BlinkUtils.blinking || mc.player.isSpectator()
+        if (getModule(Blink.class).isEnabled() || BlinkUtils.blinking() || mc.player.isSpectator()
                 || mc.player.isPassenger() || scaffoldBusy() || mc.gameMode.isDestroying()) {
             stopPrediction();
             return;
         }
 
-        boolean eligible = mc.player.getMainHandItem().is(ItemTags.SWORDS)
-                && !mc.player.getCooldowns().isOnCooldown(mc.player.getMainHandItem())
-                && (!requireRightClick.getValue() || mc.options.keyUse.isDown())
-                && (!mc.player.isUsingItem() || guard.retainsInput());
+        boolean eligible = eligibleToBlock();
         if (!eligible) resetPrediction();
         if (!eligible || !wantsBlock()) {
             stopPrediction();
@@ -321,10 +365,10 @@ public class KillAura extends Module {
         boolean saveHit = (sync && velocity.saveCounterHit(guard.holding()))
                 || (climbing && guard.holding() && target != null && target.hurtTime > 0 && !firstHit);
         guard.update(() -> {
-            if (firstBlock) return false;
-            return !saveHit && target != null && ownsRotation() && attackReady(true, extra)
-                    && blockUseHitResult(RotationManager.currentRotations[0], RotationManager.currentRotations[1])
-                    instanceof EntityHitResult hit && hit.getEntity() == target && hit(extra);
+            if (firstBlock || saveHit || target == null || !ownsRotation() || !attackReady(true, extra)) return null;
+            HitResult ray = blockUseHitResult(RotationManager.currentRotations[0], RotationManager.currentRotations[1]);
+            if (!(ray instanceof EntityHitResult contact) || contact.getEntity() != target) return null;
+            return hit(extra) ? contact : null;
         }, gap, blink, sync || (recovery && gap == 0), recovery);
         if (guard.holding()) openedForTarget = true;
     }
@@ -460,7 +504,7 @@ public class KillAura extends Module {
         if (mc.player.isUsingItem() && !guard.retainsInput()) return false;
         // When Grim already stopped sprint on the previous tick, let vanilla process one
         // forward input before spending the attack. Normal attacks and cooldowns stay unchanged.
-        if (this.resumeInterruptedSprint && recoveringSprint() && !mc.player.isSprinting()
+        if (!keepSprintSuspended && this.resumeInterruptedSprint && recoveringSprint() && !mc.player.isSprinting()
                 && mc.player.input.hasForwardImpulse() && !mc.player.isCrouching() && !mc.player.horizontalCollision
                 && !scaffoldBusy()) return false;
         if (autoBlocking || extra != null || getModule(Velocity.class).wantsCounterHit(target)) return true;
@@ -494,16 +538,17 @@ public class KillAura extends Module {
     @EventTarget
     @EventPriority(1000)
     public void onMoveInput(MoveInputEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         // LocalPlayer increments tickCount between the combat update and keyboard input.
         boolean recovering = this.recoveringAtCombat || recoveringSprint();
         if (event.isSneaking() || event.getForward() <= 0F) this.keepSprintInput = false;
-        boolean resume = (this.restoreSprint || recovering && this.keepSprintInput) && !scaffoldBusy();
+        boolean resume = !keepSprintSuspended && (this.restoreSprint || recovering && this.keepSprintInput) && !scaffoldBusy();
         this.resumeInterruptedSprint = false;
         this.restoreSprint = false;
         if ((resume || this.resumeBlockSprint && autoBlockMode()) && mc.player != null && mc.gui.screen() == null
                 && event.getForward() > 0F && !event.isSneaking() && !mc.player.horizontalCollision
                 && (allowsItemSprint() || (!mc.player.isUsingItem() && !appliesSwordSlowdown()))) event.setSprint(true);
-        if (this.sprintPaused && this.keepSprintMode.is("Grim") && !recovering) event.setSprint(false);
+        if (!keepSprintSuspended && this.sprintPaused && this.keepSprintMode.is("Grim") && !recovering) event.setSprint(false);
     }
 
     private boolean knockbackPauseEnabled() {
@@ -515,7 +560,18 @@ public class KillAura extends Module {
                 && this.sprintRecovery.active(mc.player.tickCount, this.knockbackPauseTicks.getValue().intValue());
     }
 
+    void beforeReduce() {
+        if (!isEnabled() || !knockbackPauseEnabled() || keepSprintSuspended) return;
+        clearSprintControls();
+        keepSprintSuspended = true;
+    }
+
     private void resetSprint() {
+        keepSprintSuspended = false;
+        clearSprintControls();
+    }
+
+    private void clearSprintControls() {
         this.sprintRecovery.clear();
         this.recoveryPlayer = null;
         this.restoreSprint = false;
@@ -530,6 +586,7 @@ public class KillAura extends Module {
     @EventTarget
     @EventPriority(Integer.MAX_VALUE)
     public void onKnockback(PacketEvent event) {
+        if (AmunixVelocity.ownsActions() || keepSprintSuspended) return;
         if (event.getType() != PacketEvent.Type.Received || event.isCancelled() || !knockbackPauseEnabled()) return;
         var packet = event.getPacket();
         LocalPlayer player = mc.player;
@@ -590,19 +647,26 @@ public class KillAura extends Module {
         }
     }
 
-    private void reset() {
+    void yieldForVelocity() {
+        combatPrepared = resumeBlockSprint = false;
         stopPrediction();
         resetPrediction();
+        // Action ownership can change during a pause without restarting its timer.
+        clearSprintControls();
+    }
+
+    private void reset() {
+        yieldForVelocity();
+        keepSprintSuspended = false;
         target = null;
         aimRotation = null;
-        resetSprint();
         clearRequest();
     }
 
     private boolean hit(Velocity extra) {
         if (mc.player == null || mc.gameMode == null || mc.getConnection() == null || this.target == null) return false;
         if (!ActionWindow.tryClaimAttack()) return false;
-        if (this.keepSprintMode.is("Grim") && mc.player.isSprinting()) this.restoreSprint = true;
+        if (!keepSprintSuspended && this.keepSprintMode.is("Grim") && mc.player.isSprinting()) this.restoreSprint = true;
         this.trackingAttack = true;
         this.attackPacketAccepted = false;
         try {
@@ -621,7 +685,7 @@ public class KillAura extends Module {
     }
 
     private boolean postponeForSprint(Velocity extra) {
-        if (extra != null || this.firstHit || !this.keepSprintMode.is("Grim") || mc.player == null
+        if (keepSprintSuspended || extra != null || this.firstHit || !this.keepSprintMode.is("Grim") || mc.player == null
                 || getModule(Velocity.class).wantsCounterHit(target)
                 || recoveringSprint()) return false;
         if (!mc.player.isSprinting()) return false;

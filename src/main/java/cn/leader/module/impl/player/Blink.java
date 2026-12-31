@@ -31,7 +31,7 @@ public final class Blink extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (!BlinkUtils.blinking) BlinkUtils.startBlink(this);
-        setSuffix(BlinkUtils.ownedBy(this) ? String.valueOf(BlinkUtils.getClientPackets().size()) : "");
+        if (!BlinkUtils.blinking()) BlinkUtils.startBlink(this);
+        setSuffix(BlinkUtils.ownedBy(this) ? String.valueOf(BlinkUtils.queued()) : "");
     }
 }

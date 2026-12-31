@@ -7,6 +7,7 @@ import cn.leader.event.impl.PacketEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.event.impl.WorldEvent;
 import cn.leader.manager.RotationManager;
+import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.network.ActionWindow;
 import cn.leader.util.network.BlinkUtils;
@@ -18,15 +19,19 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
 import net.minecraft.network.protocol.game.ServerboundClientTickEndPacket;
+import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemUseAnimation;
+import net.minecraft.world.phys.EntityHitResult;
 
-import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 /** Legacy sword blocking. Keep listening after disable to finish a deferred release. */
 final class FullGuard implements IMinecraft {
@@ -38,6 +43,8 @@ final class FullGuard implements IMinecraft {
     private LocalPlayer releasedPlayer;
     private int releasedSlot;
     private ServerboundUseItemPacket request;
+    private Entity interactingWith;
+    private PacketEvent interactionEvent;
 
     FullGuard() {
         instance.getEventManager().register(this);
@@ -65,10 +72,10 @@ final class FullGuard implements IMinecraft {
         buffer.flush();
     }
 
-    void update(BooleanSupplier attack, int moveTicks, boolean blink, boolean recovering, boolean blinkRecovery) {
+    void update(Supplier<EntityHitResult> attack, int moveTicks, boolean blink, boolean recovering, boolean blinkRecovery) {
         // If movement ends or the buffer was interrupted, renew at the first legal tick.
         if (moveTicks == 0 || (cycle.moving() && blink != buffering())) cycle.startMoving(0);
-        if (!cycle.canUse() || BlinkUtils.blinking) {
+        if (!cycle.canUse() || BlinkUtils.blinking()) {
             flush();
             return;
         }
@@ -87,7 +94,7 @@ final class FullGuard implements IMinecraft {
             // A real release respects the server's item state. Only a buffered
             // release may still have its previous use echoed back to the client.
             if (blink && releasedPlayer != null && retainsInput()) releasedPlayer.stopUsingItem();
-            if (canAttack()) attack.getAsBoolean();
+            if (canAttack()) attack.get();
             return;
         }
         if (holding() && (!recovering || moveTicks > 0) && cycle.releaseDue(moveTicks)) {
@@ -119,24 +126,64 @@ final class FullGuard implements IMinecraft {
             return;
         }
         LocalPlayer player = mc.player;
+        ClientLevel world = mc.level;
         int selected = player.getInventory().getSelectedSlot();
         try {
             PacketUtil.batchActions(() -> {
-                // Legacy servers may end item use on attack. Renew only after an
-                // accepted hit, or when the previous tick released the sword.
-                boolean attacked = canAttack() && attack.getAsBoolean();
-                if (player == mc.player && player.getInventory().getSelectedSlot() == selected
-                        && (attacked || !holding())) requestBlock();
+                EntityHitResult hit = canAttack() ? attack.get() : null;
+                if (hit == null && holding()) return;
+                if (!canBlock(player, world, selected)) return;
+                if (hit != null) {
+                    if (!interactBeforeBlock(player, world, hit)) return;
+                    if (!canBlock(player, world, selected)) return;
+                }
+                requestBlock();
             });
         } finally {
             flush();
         }
     }
 
+    private boolean canBlock(LocalPlayer player, ClientLevel world, int selected) {
+        return player == mc.player && world == mc.level && mc.gameMode != null && mc.gui.screen() == null
+                && player.connection == mc.getConnection() && player.connection.isAcceptingMessages()
+                && player.isAlive() && !player.isSpectator() && player.getInventory().getSelectedSlot() == selected
+                && cycle.canUse() && !AmunixVelocity.ownsActions() && player.getMainHandItem().is(ItemTags.SWORDS)
+                && (!player.isUsingItem() || nativeBlock(player));
+    }
+
+    private boolean interactBeforeBlock(LocalPlayer player, ClientLevel world, EntityHitResult hit) {
+        Entity entity = hit.getEntity();
+        if (interactingWith != null || player.isHandsBusy() || mc.gameMode.isDestroying()
+                || !player.getMainHandItem().isItemEnabled(world.enabledFeatures())
+                || !entity.isAlive() || world.getEntity(entity.getId()) != entity
+                || !world.getWorldBorder().isWithinBounds(entity.blockPosition())
+                || !player.isWithinEntityInteractionRange(entity, 0.0D)) return false;
+
+        // Follow the entity branch of startUseItem with the attack ray, not the camera cursor.
+        InteractionResult result;
+        interactingWith = entity;
+        try {
+            result = mc.gameMode.interact(player, entity, hit, InteractionHand.MAIN_HAND);
+            if (interactionEvent == null || interactionEvent.isCancelled()) return false;
+        } finally {
+            clearInteraction();
+        }
+        if (result instanceof InteractionResult.Success success) {
+            if (success.swingSource() == InteractionResult.SwingSource.CLIENT && mc.player == player
+                    && mc.level == world && !AmunixVelocity.ownsActions()) player.swing(InteractionHand.MAIN_HAND);
+            return false;
+        }
+        return true;
+    }
+
+    private void clearInteraction() {
+        buffer.setRenewalInteraction(null);
+        interactionEvent = null;
+        interactingWith = null;
+    }
+
     private void requestBlock() {
-        LocalPlayer player = mc.player;
-        if (!cycle.canUse() || !player.getMainHandItem().is(ItemTags.SWORDS)
-                || (player.isUsingItem() && !nativeBlock(player))) return;
         var access = (MultiPlayerGameModeAccessor) mc.gameMode;
         access.callSyncSelectedSlot();
         float[] angles = RotationManager.currentRotations;
@@ -165,6 +212,7 @@ final class FullGuard implements IMinecraft {
 
     // A keybind or GUI can disable the module after movement, outside the player update.
     void scheduleStop() {
+        clearInteraction();
         flush();
         cycle.startMoving(0);
         if (!holding()) {
@@ -175,7 +223,7 @@ final class FullGuard implements IMinecraft {
     }
 
     private void flushRelease() {
-        if (!cycle.canRelease() || BlinkUtils.blinking) return;
+        if (!cycle.canRelease() || BlinkUtils.blinking()) return;
         if (!holding() || mc.getConnection() == null || mc.gameMode == null || (owner.isUsingItem() && !nativeBlock(owner))) {
             forget();
             return;
@@ -205,12 +253,18 @@ final class FullGuard implements IMinecraft {
             cycle.endTick();
         } else if (packet instanceof ServerboundAttackPacket) {
             cycle.attacked();
+        } else if (packet instanceof ServerboundInteractPacket interact && mc.isSameThread()
+                && interactingWith != null && interactionEvent == null
+                && interact.entityId() == interactingWith.getId() && interact.hand() == InteractionHand.MAIN_HAND) {
+            interactionEvent = event;
+            buffer.setRenewalInteraction(interact);
         } else if (packet instanceof ServerboundUseItemPacket || packet instanceof ServerboundUseItemOnPacket) {
             cycle.used(packet == request);
             if (packet == request) {
                 owner = mc.player;
                 level = mc.level;
                 slot = owner.getInventory().getSelectedSlot();
+                BlockDebug.sample();
             }
         } else if (packet instanceof ServerboundSetCarriedItemPacket) {
             forget();
@@ -228,6 +282,7 @@ final class FullGuard implements IMinecraft {
 
     @EventTarget
     public void onWorld(WorldEvent event) {
+        clearInteraction();
         releasedPlayer = null;
         buffer.discard();
         forget();
@@ -238,5 +293,6 @@ final class FullGuard implements IMinecraft {
         owner = null;
         level = null;
         cycle.clearBlock();
+        BlockDebug.sample();
     }
 }

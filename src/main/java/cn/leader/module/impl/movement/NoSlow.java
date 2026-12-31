@@ -7,7 +7,9 @@ import cn.leader.event.impl.UpdateEvent;
 import cn.leader.event.impl.WorldEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
+import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.combat.KillAura;
+import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
@@ -84,7 +86,7 @@ public class NoSlow extends Module {
             return;
         }
 
-        if (BlinkUtils.blinking) return;
+        if (BlinkUtils.blinking()) return;
 
         if (serverBlocking) {
             // Release before this tick's movement packet. Grim then predicts the
@@ -92,14 +94,20 @@ public class NoSlow extends Module {
             PacketUtil.sendPacket(new ServerboundPlayerActionPacket(
                     ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM, BlockPos.ZERO, Direction.DOWN));
             if (mc.player.isUsingItem()) mc.player.stopUsingItem();
-            serverBlocking = false;
+            setServerBlocking(false);
         } else if (ActionWindow.tryUse()) {
             // The startup/use tick is deliberately vanilla-slowed. Send USE before
             // movement, then Blink only that movement packet until Motion POST.
             EntityUtil.doItemUseWithoutBlock();
-            serverBlocking = true;
+            setServerBlocking(true);
             if (BlinkUtils.startBlink()) noSlowBlinked = true;
         }
+    }
+
+    private static void setServerBlocking(boolean blocking) {
+        if (serverBlocking == blocking) return;
+        serverBlocking = blocking;
+        BlockDebug.sample();
     }
 
     private void stopPredictionCycle() {
@@ -110,7 +118,7 @@ public class NoSlow extends Module {
                 if (mc.player.isUsingItem()) mc.player.stopUsingItem();
             }
         }
-        serverBlocking = false;
+        setServerBlocking(false);
         if (noSlowBlinked) BlinkUtils.stopBlink();
         noSlowBlinked = false;
         unblockState = false;
@@ -119,6 +127,7 @@ public class NoSlow extends Module {
     }
     @EventTarget
     public void onUpdate(UpdateEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         setSuffix(swordMode.getValue());
         if (mobileMode()) {
             stopPredictionCycle();
@@ -149,10 +158,21 @@ public class NoSlow extends Module {
         return mobileMode() && mc.player != null && mc.level != null
                 && mc.gameMode != null && mc.getConnection() != null && mc.gui.screen() == null
                 && mc.player.isAlive() && !mc.player.isPassenger() && !mc.player.isSpectator()
-                && mc.options.keyUse.isDown() && !mc.gameMode.isDestroying() && !BlinkUtils.blinking
+                && mc.options.keyUse.isDown() && !mc.gameMode.isDestroying() && !BlinkUtils.blinking()
                 && !getModule(KillAura.class).ownsFullAutoBlock()
                 && mc.player.getMainHandItem().is(ItemTags.SWORDS)
                 && mc.player.getMainHandItem().getUseAnimation() == ItemUseAnimation.BLOCK;
+    }
+
+    public boolean needsGuardTurn() {
+        if (!isEnabled() || mc.player == null) return false;
+        if (manualBuffer.active() || serverBlocking || noSlowBlinked) return true;
+        if (mc.gameMode == null || mc.gui.screen() != null || getModule(KillAura.class).ownsFullAutoBlock()
+                || !mc.player.getMainHandItem().is(ItemTags.SWORDS)) return false;
+        if (isBlocking()) return true;
+        if (mobileMode()) return manualSword();
+        return !swordMode.is("Vanilla") && mc.options.keyUse.isDown()
+                && !interactingBlockThisTick && !mc.gameMode.isDestroying();
     }
 
     public boolean waitingForSwordUse() {
@@ -238,6 +258,7 @@ public class NoSlow extends Module {
     }
     @EventTarget
     public void onSlow(SlowEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (mc.player == null || !mc.player.getMainHandItem().is(ItemTags.SWORDS)) return;
         KillAura aura = getModule(KillAura.class);
         if (aura != null && aura.ownsFullAutoBlock()) return;

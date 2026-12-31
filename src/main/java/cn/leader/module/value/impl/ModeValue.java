@@ -11,6 +11,7 @@ public final class ModeValue extends Value {
     private final String[] modes;
     private final Map<String, String> aliases = new HashMap<>();
     private String value;
+    private Runnable changeListener;
 
     public ModeValue(String name, String defaultValue, Supplier<Boolean> visible, String... modes) {
         super(name, visible);
@@ -39,7 +40,15 @@ public final class ModeValue extends Value {
         Arrays.stream(this.modes)
                 .filter(m -> m.equalsIgnoreCase(selected))
                 .findFirst()
-                .ifPresent(m -> this.value = m);
+                .ifPresent(m -> {
+                    if (m.equals(this.value)) return;
+                    this.value = m;
+                    if (changeListener != null) changeListener.run();
+                });
+    }
+
+    public void onChange(Runnable listener) {
+        changeListener = listener;
     }
 
     public String[] getModes() {

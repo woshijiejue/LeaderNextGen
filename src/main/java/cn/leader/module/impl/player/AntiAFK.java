@@ -5,6 +5,7 @@ import cn.leader.event.impl.MoveInputEvent;
 import cn.leader.event.impl.TickEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
+import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.NumberValue;
 import cn.leader.util.misc.TimerUtil;
@@ -37,6 +38,12 @@ public final class AntiAFK extends Module {
     @EventTarget
     public void onTick(TickEvent event) {
         if (mc.player == null) return;
+        if (AmunixVelocity.ownsActions()) {
+            jumpNextTick = false;
+            if (sneakTicks > 0) mc.options.keyShift.setDown(false);
+            sneakTicks = 0;
+            return;
+        }
 
         if (sneakTicks > 0 && --sneakTicks == 0) {
             mc.options.keyShift.setDown(false);

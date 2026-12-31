@@ -13,6 +13,7 @@ import cn.leader.manager.movement.MovementCorrection;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
 import cn.leader.module.impl.combat.AutoProjectiles;
+import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.manager.rotation.Priority;
 import cn.leader.manager.rotation.SmoothMode;
 import cn.leader.module.value.impl.BoolValue;
@@ -111,6 +112,7 @@ public final class Scaffold extends Module {
     private float[] rotation;
     private static final int CLUTCH_TICKS = 10;
     private LocalPlayer clutchPlayer;
+    private boolean forcedSneak;
     private Vec3 clutchMotion;
     private int clutchUntil;
     private float forwardInput;
@@ -176,6 +178,7 @@ public final class Scaffold extends Module {
     }
 
     private void resetState() {
+        forcedSneak = false;
         this.airTicks = 0;
         this.yLevel = 0;
         this.hasGroundLevel = false;
@@ -202,6 +205,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             endClutch(false);
             return;
@@ -326,6 +330,20 @@ public final class Scaffold extends Module {
         return !mc.level.noBlockCollision(mc.player, landing);
     }
 
+    public boolean holdingMovement() {
+        return isEnabled() && clutchPlayer != null && clutchPlayer == mc.player;
+    }
+
+    public void yieldForVelocity() {
+        if (!isEnabled()) return;
+        endClutch(false);
+        if (forcedSneak) mc.options.keyShift.setDown(false);
+        forcedSneak = false;
+        blockPos = null;
+        rotation = null;
+        instance.getRotationManager().clearRequest(this);
+    }
+
     private void endClutch(boolean restore) {
         if (restore && this.clutchPlayer != null && this.clutchPlayer == mc.player
                 && mc.player.isAlive() && !mc.player.onGround() && !mc.player.isPassenger()
@@ -339,6 +357,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onClutchMove(MoveEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (this.clutchPlayer == null || this.clutchPlayer != mc.player) {
             if (snapActive() && this.snapEdgeGuard.getValue()) guardSnapEdge(event);
             return;
@@ -507,6 +526,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onEarlyPlace(EarlyPlaceEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null || this.blockPos == null) return;
         if (!instance.getRotationManager().isActiveFor(this)) return;
         if (!this.emergencyPlacement && tellyActive() && this.airTicks <= this.tellyTicks.getValue().intValue()) return;
@@ -1149,11 +1169,10 @@ public final class Scaffold extends Module {
     private void updateSneak() {
         BlockPos under = BlockPos.containing(mc.player.getX(), mc.player.getY() - 0.1D, mc.player.getZ());
 
-        if (mc.level.getBlockState(under).isAir()) {
-            if (mc.player.onGround()) mc.options.keyShift.setDown(true);
-        } else if (mc.player.onGround()) {
-            mc.options.keyShift.setDown(false);
-        }
+        if (!mc.player.onGround()) return;
+        boolean sneak = mc.level.getBlockState(under).isAir();
+        forcedSneak = sneak && (forcedSneak || !mc.options.keyShift.isDown());
+        mc.options.keyShift.setDown(sneak);
     }
 
     private double predictY(int ticks) {
@@ -1306,6 +1325,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onMoveInput(MoveInputEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (mc.player == null) return;
         if (this.clutchPlayer == mc.player) {
             event.setForward(0F);

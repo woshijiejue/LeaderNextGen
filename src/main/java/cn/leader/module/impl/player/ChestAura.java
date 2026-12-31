@@ -169,7 +169,7 @@ public final class ChestAura extends Module {
         if (mc.gui.screen() != null || mc.player.containerMenu != mc.player.inventoryMenu
                 || !mc.player.isAlive() || mc.player.isSpectator() || mc.player.isPassenger()
                 || mc.player.isUsingItem() || mc.player.isSecondaryUseActive() || mc.gameMode.isDestroying()
-                || mc.options.keyUse.isDown() || mc.options.keyAttack.isDown() || BlinkUtils.blinking
+                || mc.options.keyUse.isDown() || mc.options.keyAttack.isDown() || BlinkUtils.blinking()
                 || ActionWindow.isUsed() || ActionWindow.attackedThisWindow() || ActionWindow.releasedThisWindow()) return false;
         var stealer = getModule(ChestStealer.class);
         if (chestStealerCheck.getValue() && (!stealer.isEnabled() || stealer.isWorking())) return false;

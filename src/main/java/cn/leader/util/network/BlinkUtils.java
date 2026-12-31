@@ -1,12 +1,8 @@
 package cn.leader.util.network;
 
-import cn.leader.command.impl.BindCommand;
-import cn.leader.command.impl.ConfigCommand;
-import cn.leader.command.impl.ToggleCommand;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.PacketEvent;
 import cn.leader.util.IMinecraft;
-import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
@@ -22,24 +18,39 @@ import java.util.concurrent.LinkedBlockingDeque;
 
 public class BlinkUtils implements IMinecraft {
     private static final LinkedBlockingDeque<Packet<ClientGamePacketListener>> serverPackets = new LinkedBlockingDeque<>();
-    private static final LinkedBlockingDeque<Packet<?>> clientPackets = new LinkedBlockingDeque<>();
-    public static boolean blinking = false;
     public static boolean delaying = false;
-    private static boolean movementOnlyBlinking = false;
-    private static Object blinkOwner;
+    private static volatile Hold hold;
+
+    record Hold(Object owner, boolean movementOnly) {
+        boolean accepts(Packet<?> packet) {
+            return !mc.player.isDeadOrDying() && (!movementOnly || isMovementPacket(packet))
+                    && !(packet instanceof ClientIntentionPacket || packet instanceof ServerboundStatusRequestPacket
+                    || packet instanceof ServerboundPingRequestPacket);
+        }
+    }
+
+    public static boolean blinking() {
+        return OutboundBuffer.owns(hold);
+    }
+
+    public static int queued() {
+        return OutboundBuffer.size(hold);
+    }
+
+    private static boolean start(Hold next) {
+        synchronized (OutboundBuffer.class) {
+            if (mc.getConnection() == null || !OutboundBuffer.begin(mc.getConnection().getConnection(), next)) return false;
+            hold = next;
+            return true;
+        }
+    }
 
     public static boolean startBlink() {
         return startBlink(BlinkUtils.class);
     }
 
     public static boolean startBlink(Object owner) {
-        if (owner == null) throw new IllegalArgumentException("Blink requires an owner");
-        if (blinking) return false;
-        clientPackets.clear();
-        blinkOwner = owner;
-        movementOnlyBlinking = false;
-        blinking = true;
-        return true;
+        return start(new Hold(java.util.Objects.requireNonNull(owner), false));
     }
 
     public static void stopBlink() {
@@ -47,43 +58,30 @@ public class BlinkUtils implements IMinecraft {
     }
 
     public static boolean ownedBy(Object owner) {
-        return blinking && !movementOnlyBlinking && blinkOwner == owner;
+        Hold current = hold;
+        return current != null && !current.movementOnly() && current.owner() == owner && OutboundBuffer.owns(current);
+    }
+
+    private static void finish(Object owner, boolean replay) {
+        Hold current = hold;
+        if (current != null && !current.movementOnly() && current.owner() == owner) OutboundBuffer.finish(current, replay);
     }
 
     public static void stopBlink(Object owner) {
-        if (!ownedBy(owner)) return;
-        try {
-            sendBlinkPackets();
-        } finally {
-            discardBlink(owner);
-        }
+        finish(owner, true);
     }
 
-    /** A queue from the previous world must never be replayed on a new connection. */
     public static void discardBlink(Object owner) {
-        if (!ownedBy(owner)) return;
-        clientPackets.clear();
-        blinkOwner = null;
-        blinking = false;
+        finish(owner, false);
     }
 
-    /**
-     * Holds only movement packets for one use-item transition. Action packets still leave
-     * immediately, so callers can send RELEASE_USE_ITEM, USE_ITEM, then the held movement.
-     */
     public static boolean startMovementBlink() {
-        if (blinking) return false;
-        clientPackets.clear();
-        movementOnlyBlinking = true;
-        blinking = true;
-        return true;
+        return start(new Hold(BlinkUtils.class, true));
     }
 
     public static void stopMovementBlink() {
-        if (!blinking || !movementOnlyBlinking) return;
-        sendBlinkPackets();
-        blinking = false;
-        movementOnlyBlinking = false;
+        Hold current = hold;
+        if (current != null && current.movementOnly()) OutboundBuffer.finish(current, true);
     }
 
     public static void startDelay() {
@@ -98,50 +96,8 @@ public class BlinkUtils implements IMinecraft {
         delaying = false;
     }
 
-    public static void sendBlinkPackets() {
-        synchronized (clientPackets) {
-            while (!clientPackets.isEmpty()) {
-                Packet<?> packet = clientPackets.poll();
-                PacketUtil.sendPacketNoEvent(packet);
-            }
-        }
-    }
-
-    public static void handleMove(ServerboundMovePlayerPacket packet, RemotePlayer clonePlayer) {
-        double x = packet.getX(clonePlayer.getX());
-        double y = packet.getY(clonePlayer.getY());
-        double z = packet.getZ(clonePlayer.getZ());
-
-        float yaw = packet.getYRot(clonePlayer.getYRot());
-        float pitch = packet.getXRot(clonePlayer.getXRot());
-
-        clonePlayer.absSnapTo(x, y, z, yaw, pitch);
-
-        if (packet.hasRotation()) {
-            clonePlayer.setYRot(yaw);
-            clonePlayer.setYHeadRot(yaw);
-            clonePlayer.setXRot(pitch);
-        }
-    }
-
-    public static void releaseTick(RemotePlayer clonePlayer) {
-        synchronized (clientPackets) {
-            while (!clientPackets.isEmpty()) {
-                Packet<?> poll = clientPackets.poll();
-                PacketUtil.sendPacketNoEvent(poll);
-                if (poll instanceof ServerboundMovePlayerPacket) {
-                    handleMove((ServerboundMovePlayerPacket) poll, clonePlayer);
-                    break;
-                }
-            }
-        }
-    }
     public static LinkedBlockingDeque<Packet<ClientGamePacketListener>> getServerPackets() {
         return serverPackets;
-    }
-
-    public static LinkedBlockingDeque<Packet<?>> getClientPackets() {
-        return clientPackets;
     }
 
     public BlinkUtils() {
@@ -149,33 +105,20 @@ public class BlinkUtils implements IMinecraft {
     }
     @EventTarget
     public void onPacket(PacketEvent event) {
-        if (event.isCancelled()) return;
+        if (event.isCancelled() || event.getType() != PacketEvent.Type.Received || !delaying) return;
         if (mc.player == null || mc.level == null || mc.getConnection() == null || mc.player.isDeadOrDying()) return;
 
         Packet<?> packet = event.getPacket();
 
-        if (packet instanceof ClientIntentionPacket
-                || packet instanceof ServerboundStatusRequestPacket
-                || packet instanceof ServerboundPingRequestPacket
-                || packet instanceof ClientboundSystemChatPacket
+        if (packet instanceof ClientboundSystemChatPacket
                 || packet instanceof ClientboundDisconnectPacket
                 || packet instanceof ClientboundMoveEntityPacket) {
             return;
         }
 
-        if (event.getType() == PacketEvent.Type.Send && blinking
-                && (!movementOnlyBlinking || isMovementPacket(packet))) {
-            event.setCancelled();
-            synchronized (BlinkUtils.getClientPackets()) {
-                BlinkUtils.getClientPackets().add(packet);
-            }
-        }
-
-        if (event.getType() == PacketEvent.Type.Received && delaying) {
-            event.setCancelled();
-            synchronized (BlinkUtils.getServerPackets()) {
-                BlinkUtils.getServerPackets().add((Packet<ClientGamePacketListener>) packet);
-            }
+        event.setCancelled();
+        synchronized (serverPackets) {
+            serverPackets.add((Packet<ClientGamePacketListener>) packet);
         }
     }
     public static void handleDelayPackets() {

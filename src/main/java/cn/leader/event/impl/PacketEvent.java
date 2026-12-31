@@ -7,6 +7,16 @@ public class PacketEvent extends Event {
     private Packet<?> packet;
     private final Type type;
 
+    private Object inventoryOwner;
+
+    public void requestInventoryHold(Object owner) {
+        inventoryOwner = owner;
+    }
+
+    public Object inventoryOwner() {
+        return inventoryOwner;
+    }
+
     public enum Type {
         Send,
         Received

@@ -109,6 +109,11 @@ public final class AutoProjectiles extends Module {
     @EventTarget
     @EventPriority(90)
     public void onUpdate(UpdateEvent event) {
+        if (AmunixVelocity.ownsActions()) {
+            pending = null;
+            stopTracking();
+            return;
+        }
         if (getModule(Scaffold.class).isEnabled()) {
             pauseForScaffold();
             return;
@@ -211,6 +216,7 @@ public final class AutoProjectiles extends Module {
     @EventTarget
     @EventPriority(1002)
     public void onMotion(MotionEvent event) {
+        if (AmunixVelocity.ownsActions()) return;
         if (event.isPre()) handleCast(event);
     }
 

@@ -1,15 +1,17 @@
 package cn.injection;
 
 import cn.leader.event.impl.PacketEvent;
+import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.network.IncomingPacketGate;
-import cn.leader.util.network.GuardBlink;
+import cn.leader.util.network.OutboundBuffer;
 import cn.leader.util.network.PacketUtil;
 import net.minecraft.network.Connection;
 import io.netty.channel.ChannelFutureListener;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -41,11 +43,26 @@ public abstract class MixinClientConnection implements IMinecraft {
         PacketEvent event = new PacketEvent(packet, PacketEvent.Type.Send);
         instance.getEventManager().call(event);
 
-        if (event.isCancelled()) {
+        if (event.isCancelled() || OutboundBuffer.enqueue((Connection) (Object) this, packet,
+                event.inventoryOwner(), () -> sendPacket(packet, listener, false))) {
             ci.cancel();
-        } else if (GuardBlink.holding(this) && GuardBlink.enqueue(packet, () -> sendPacket(packet, listener, false))) {
-            // Events and tick boundaries have already been delivered exactly once.
-            ci.cancel();
+        }
+    }
+
+    // Synchronous Netty submission, including replay. A channel future would be too late for click().
+    @Inject(method = "sendPacket(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;Z)V",
+            at = @At("RETURN"), require = 1)
+    private void leader$submitted(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
+        if (mc.isSameThread() && mc.player != null && mc.player.connection.getConnection() == (Object) this) {
+            AmunixVelocity.submitted(packet);
+        }
+    }
+
+    @Inject(method = "doSendPacket(Lnet/minecraft/network/protocol/Packet;Lio/netty/channel/ChannelFutureListener;Z)V",
+            at = @At("RETURN"), require = 1)
+    private void leader$written(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
+        if (packet instanceof ServerboundMovePlayerPacket move) {
+            AmunixVelocity.movementWritten((Connection) (Object) this, move.isOnGround());
         }
     }
 

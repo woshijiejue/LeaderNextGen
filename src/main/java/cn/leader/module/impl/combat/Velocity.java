@@ -52,7 +52,22 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     private static final double MIN_REMAINING_KNOCKBACK = 0.055D;
     private static final double RESPONSE_RANGE = 6.0D;
 
-    private final ModeValue mode = new ModeValue("Mode", "Jump Reset", "Modify", "Jump Reset", "Hypixel", "Grim", "Delay");
+    private final ModeValue mode = new ModeValue("Mode", "Jump Reset", "Modify", "Jump Reset", "Hypixel", "Grim", "Delay", "Amunix");
+    private final BoolValue attackReduce = new BoolValue("AttackReduce", true, () -> mode.is("Amunix"));
+    private final BoolValue fakeCheck = new BoolValue("Fake Check", true, () -> mode.is("Amunix"));
+    private final BoolValue stopOnCorrection = new BoolValue("Stop on Position Correction", true,
+            () -> mode.is("Amunix") && attackReduce.getValue());
+    private final BoolValue amunixDelay = new BoolValue("Amunix Delay", true, () -> mode.is("Amunix"));
+    private final NumberValue amunixTicks = new NumberValue("Amunix Ticks", 2, 1, 20, 1,
+            () -> mode.is("Amunix") && amunixDelay.getValue());
+    private final BoolValue untilGround = new BoolValue("Until Ground", false,
+            () -> mode.is("Amunix") && amunixDelay.getValue());
+    private final BoolValue positiveYOnly = new BoolValue("Positive Y Only", false, () -> mode.is("Amunix"));
+    private final BoolValue guardPriority = new BoolValue("AutoBlock / NoSlow Priority", false, () -> mode.is("Amunix"));
+    private final BoolValue amunixDebug = new BoolValue("Debug", false, () -> mode.is("Amunix"));
+    private final AmunixVelocity amunix = new AmunixVelocity(attackReduce, amunixDelay, amunixTicks, untilGround,
+            positiveYOnly, guardPriority, stopOnCorrection, fakeCheck, amunixDebug);
+    private volatile boolean legacyGate;
     private final BoolValue syncGuard = new BoolValue("Sync Auto Block", true, () -> mode.is("Grim"));
     private final BoolValue counterHit = new BoolValue("Counter Hit", true, () -> mode.is("Grim"));
     private final BoolValue groundContact = new BoolValue("Ground Contact", true, () -> mode.is("Grim"));
@@ -67,8 +82,8 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     private final NumberValue chance = new NumberValue("Chance", 100, 0, 100, 1,
             () -> this.mode.is("Modify"));
 
-    private final NumberValue pauseOnFlag = new NumberValue("Pause On Flag", 0, 0, 20, 1);
-    private final BoolValue rangeCheck = new BoolValue("Range Check", true, () -> !this.mode.is("Modify"));
+    private final NumberValue pauseOnFlag = new NumberValue("Pause On Flag", 0, 0, 20, 1, () -> !mode.is("Amunix"));
+    private final BoolValue rangeCheck = new BoolValue("Range Check", true, () -> !mode.is("Modify") && !mode.is("Amunix"));
     private final BoolValue onlySprinting = new BoolValue("Only Sprinting", true,
             () -> this.mode.is("Jump Reset"));
     private final BoolValue counterMove = new BoolValue("Counter Move", true,
@@ -148,10 +163,24 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     public Velocity() {
         super("Velocity", Category.Combat);
         setDescription("Reduces knockback");
+        mode.onChange(() -> {
+            if (!isEnabled() || mode.is("Amunix") == amunix.enabled()) return;
+            // A GUI/config change can happen while either pipeline still owns packets.
+            stopPipeline();
+            startPipeline();
+        });
     }
 
     @Override
     public void onEnable() {
+        startPipeline();
+    }
+
+    private void startPipeline() {
+        if (mode.is("Amunix")) {
+            amunix.enable();
+            return;
+        }
         clearHold();
         this.pendingVelocity = null;
         this.pendingTicks = 0;
@@ -161,13 +190,24 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         resetResponse();
         this.replaying = false;
         updateMotionRange();
+        legacyGate = true;
         IncomingPacketGate.add(this);
     }
 
     @Override
     public void onDisable() {
+        stopPipeline();
+    }
+
+    private void stopPipeline() {
+        if (amunix.enabled()) {
+            amunix.disable();
+            return;
+        }
+        legacyGate = false;
         IncomingPacketGate.remove(this);
         releaseHeld();
+        if (instance.getRotationManager() != null) instance.getRotationManager().clearRequest(this);
         clearExtraAttacks();
         this.pendingVelocity = null;
         this.pendingTicks = 0;
@@ -180,6 +220,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
 
     @EventTarget
     public void onPacket(PacketEvent event) {
+        if (!legacyGate) return;
         LocalPlayer player = mc.player;
         if (player == null || event.getType() != PacketEvent.Type.Received || event.isCancelled()) return;
 
@@ -230,6 +271,13 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
 
     @Override
     public boolean shouldHold(Packet<?> packet) {
+        // A Netty iterator may still reference us after removal from IncomingPacketGate.
+        synchronized (holdLock) {
+            return legacyGate && !mode.is("Amunix") && shouldHoldLegacy(packet);
+        }
+    }
+
+    private boolean shouldHoldLegacy(Packet<?> packet) {
         if (mode.is("Grim") || contact.active()) return waitForContact(packet);
         if (mc.player == null || mc.player.isDeadOrDying()) return false;
 
@@ -253,7 +301,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
 
     @EventTarget
     public void onLanding(MotionEvent event) {
-        if (!event.isPost()) return;
+        if (!legacyGate || !event.isPost()) return;
         landing = null;
         LocalPlayer p = mc.player;
         if (!mode.is("Grim") || !groundContact.getValue() || contact.active() || p == null
@@ -400,9 +448,17 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
         this.holdUntil = System.currentTimeMillis();
     }
 
+    // Rotation commits at 999, before KillAura's combat phase at 1100 and vanilla movement.
+    @EventTarget
+    @EventPriority(1000)
+    public void onAmunixRotation(UpdateEvent event) {
+        amunix.afterRotation(event.isCancelled());
+    }
+
     @EventTarget
     @EventPriority(20)
     public void onUpdate(UpdateEvent event) {
+        if (!legacyGate) return;
         beginExtraAttackTick();
         if (!this.mode.is("Hypixel")) {
             this.hypixelJumpUntil = -1;
@@ -681,6 +737,10 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
 
     @EventTarget
     public void onWorld(WorldEvent event) {
+        if (!legacyGate) {
+            amunix.reset();
+            return;
+        }
         clearHold();
         this.pendingVelocity = null;
         this.pendingTicks = 0;
@@ -704,7 +764,7 @@ public class Velocity extends Module implements IncomingPacketGate.Interceptor {
     @EventTarget
     @EventPriority(1001)
     public void onMoveInput(MoveInputEvent event) {
-        if (mc.player == null || this.mode.is("Hypixel")) return;
+        if (!legacyGate || mc.player == null || this.mode.is("Hypixel")) return;
         if (this.mode.is("Jump Reset")) {
             recoverWithInput(event);
             return;
