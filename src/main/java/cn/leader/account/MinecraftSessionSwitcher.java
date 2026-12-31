@@ -3,7 +3,7 @@ package cn.leader.account;
 import com.mojang.authlib.yggdrasil.YggdrasilAuthenticationService;
 
 public interface MinecraftSessionSwitcher {
-    boolean leader$canSwitchAccount();
+    boolean leader$canSwitchAccount(boolean offline);
 
     YggdrasilAuthenticationService leader$authenticationService();
 

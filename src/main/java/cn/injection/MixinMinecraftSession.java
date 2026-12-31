@@ -76,18 +76,19 @@ public abstract class MixinMinecraftSession implements MinecraftSessionSwitcher 
     }
 
     @Override
-    public boolean leader$canSwitchAccount() {
+    public boolean leader$canSwitchAccount(boolean offline) {
         var minecraft = (Minecraft) (Object) this;
-        return minecraft.isSameThread() && minecraft.isGameLoadFinished() && !minecraft.isOfflineDeveloperMode()
+        return minecraft.isSameThread() && minecraft.isGameLoadFinished() && (offline || !minecraft.isOfflineDeveloperMode())
                 && minecraft.level == null && minecraft.getConnection() == null
                 && pendingConnection == null && !minecraft.hasSingleplayerServer();
     }
 
     @Override
     public boolean leader$switchAccount(MinecraftAccountSession session) {
-        if (!leader$canSwitchAccount()) return false;
+        if (!leader$canSwitchAccount(session.offline())) return false;
         var minecraft = (Minecraft) (Object) this;
-        var nextKeyPair = ProfileKeyPairManager.create(session.api(), session.user(), minecraft.gameDirectory.toPath());
+        var nextKeyPair = session.offline() ? ProfileKeyPairManager.EMPTY_KEY_MANAGER
+                : ProfileKeyPairManager.create(session.api(), session.user(), minecraft.gameDirectory.toPath());
         var nextReporting = ReportingContext.create(ReportEnvironment.local(), session.api());
         var nextRealms = RealmsClientAccessor.createForSession(
                 session.user().getSessionId(), session.user().getName(), minecraft);
@@ -101,6 +102,7 @@ public abstract class MixinMinecraftSession implements MinecraftSessionSwitcher 
         PlayerSocialManager nextSocial;
         try {
             nextSocial = new PlayerSocialManager(minecraft, session.api(), session.friends(), nextFriends);
+            if (session.offline()) nextSocial.setFriendListEnabled(false);
         } catch (RuntimeException | LinkageError failure) {
             userPropertiesFuture = previousProperties;
             nextFriends.close();
