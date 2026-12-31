@@ -72,7 +72,12 @@ final class FullGuard implements IMinecraft {
         buffer.flush();
     }
 
-    void update(Supplier<EntityHitResult> attack, int moveTicks, boolean blink, boolean recovering, boolean blinkRecovery) {
+    // A direct attack renews the block without an entity interaction. Null means no attack.
+    record Attack(EntityHitResult contact) {
+        static final Attack DIRECT = new Attack(null);
+    }
+
+    void update(Supplier<Attack> attack, int moveTicks, boolean blink, boolean recovering, boolean blinkRecovery) {
         // If movement ends or the buffer was interrupted, renew at the first legal tick.
         if (moveTicks == 0 || (cycle.moving() && blink != buffering())) cycle.startMoving(0);
         if (!cycle.canUse() || BlinkUtils.blinking()) {
@@ -130,11 +135,11 @@ final class FullGuard implements IMinecraft {
         int selected = player.getInventory().getSelectedSlot();
         try {
             PacketUtil.batchActions(() -> {
-                EntityHitResult hit = canAttack() ? attack.get() : null;
+                Attack hit = canAttack() ? attack.get() : null;
                 if (hit == null && holding()) return;
                 if (!canBlock(player, world, selected)) return;
-                if (hit != null) {
-                    if (!interactBeforeBlock(player, world, hit)) return;
+                if (hit != null && hit.contact() != null) {
+                    if (!interactBeforeBlock(player, world, hit.contact())) return;
                     if (!canBlock(player, world, selected)) return;
                 }
                 requestBlock();

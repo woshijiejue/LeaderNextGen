@@ -78,7 +78,7 @@ public class KillAura extends Module {
     private final ModeValue sort = new ModeValue("Sort", "Distance", "Distance", "Health", "Hurt Time");
     private final BoolValue playersOnly = new BoolValue("Players Only", true);
 
-    private final ModeValue rotation = new ModeValue("Rotation", "Snap", "Snap", "Smooth");
+    private final ModeValue rotation = new ModeValue("Rotation", "Snap", "Snap", "Smooth", "None");
     private final NumberValue rotationSpeed = new NumberValue("Rotation Speed", 180, 20, 180, 10,
             () -> this.rotation.is("Smooth"));
     private final ModeValue moveFix = new ModeValue("Move Fix", "Silent", "Silent", "Strict", "None");
@@ -207,6 +207,11 @@ public class KillAura extends Module {
             this.lastTarget = this.target;
             this.openedForTarget = false;
             this.firstHit = true;
+        }
+        if (rotation.is("None")) {
+            aimRotation = null;
+            clearRequest();
+            return;
         }
         LivingEntity aimTarget = this.target != null ? this.target : selectTarget(rotationRange());
         if (aimTarget == null) {
@@ -365,10 +370,11 @@ public class KillAura extends Module {
         boolean saveHit = (sync && velocity.saveCounterHit(guard.holding()))
                 || (climbing && guard.holding() && target != null && target.hurtTime > 0 && !firstHit);
         guard.update(() -> {
-            if (firstBlock || saveHit || target == null || !ownsRotation() || !attackReady(true, extra)) return null;
+            if (firstBlock || saveHit || target == null || !rotationReady() || !attackReady(true, extra)) return null;
+            if (rotation.is("None")) return hit(extra) ? FullGuard.Attack.DIRECT : null;
             HitResult ray = blockUseHitResult(RotationManager.currentRotations[0], RotationManager.currentRotations[1]);
             if (!(ray instanceof EntityHitResult contact) || contact.getEntity() != target) return null;
-            return hit(extra) ? contact : null;
+            return hit(extra) ? new FullGuard.Attack(contact) : null;
         }, gap, blink, sync || (recovery && gap == 0), recovery);
         if (guard.holding()) openedForTarget = true;
     }
@@ -522,12 +528,12 @@ public class KillAura extends Module {
         this.nextAttackAt = base + interval;
     }
 
-    private boolean ownsRotation() {
-        return instance.getRotationManager().isActiveFor(this);
+    private boolean rotationReady() {
+        return rotation.is("None") || instance.getRotationManager().isActiveFor(this);
     }
 
     private void tryAttack() {
-        if (!ownsRotation()) return;
+        if (!rotationReady()) return;
         Velocity extra = pendingExtraAttack();
         if (this.blockWindowUsed || !attackReady(false, extra)) return;
         if (postponeForSprint(extra)) return;
@@ -670,7 +676,11 @@ public class KillAura extends Module {
         this.trackingAttack = true;
         this.attackPacketAccepted = false;
         try {
-            mc.gameMode.attack(mc.player, this.target);
+            if (rotation.is("None")) {
+                mc.player.connection.send(new ServerboundAttackPacket(this.target.getId()));
+            } else {
+                mc.gameMode.attack(mc.player, this.target);
+            }
         } finally {
             this.trackingAttack = false;
         }
@@ -751,6 +761,7 @@ public class KillAura extends Module {
 
     private boolean withinReach(LivingEntity entity, double reach) {
         double distance = AimUtil.distanceToReachBox(mc.player.getEyePosition(), entity.getBoundingBox());
+        if (rotation.is("None")) return distance <= reach;
         return distance <= reach && AimUtil.withinReach(distance, reach, visiblePoint(entity, reach) != null,
                 this.throughWalls.getValue(), this.wallsRange.getValue().doubleValue());
     }
