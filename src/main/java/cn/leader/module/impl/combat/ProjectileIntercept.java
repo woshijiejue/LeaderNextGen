@@ -87,10 +87,13 @@ final class ProjectileIntercept {
         private int cursor;
         private int quiet;
         private boolean reliable;
+        private Vec3 previousMean = Vec3.ZERO;
+        private double velocityError;
+        private int strideTicks = 1;
 
         Vec3 position() { return position; }
         Vec3 velocity() { return velocity; }
-        int age() { return Math.min(2, sampledAt - changedAt); }
+        int age() { return Math.min(4, sampledAt - changedAt); }
 
         boolean stationary() {
             return sampledAt - changedAt >= 4;
@@ -107,9 +110,13 @@ final class ProjectileIntercept {
                 count = quiet = 0;
                 velocity = visibleStep.lengthSqr() <= 1D ? visibleStep : Vec3.ZERO;
                 reliable = false;
+                previousMean = Vec3.ZERO;
+                velocityError = 0D;
+                strideTicks = 1;
             }
             int elapsed = Math.max(1, tick - changedAt);
             Vec3 delta = latest.subtract(position);
+            if (!reset && delta.horizontalDistanceSqr() > 0.0001D) strideTicks = Math.clamp(elapsed, 1, 3);
             if (reset || delta.lengthSqr() > 1.0E-8D) changedAt = tick;
             quiet = reset || delta.horizontalDistanceSqr() > 0.0001D ? 0 : quiet + 1;
             sampledAt = tick;
@@ -121,10 +128,15 @@ final class ProjectileIntercept {
 
             // Use elapsed client ticks, including unchanged interpolation destinations.
             // Paired short and long windows distinguish a turn from a batched update.
-            int span = Math.min(4, count - 1);
+            int span = Math.min(strideTicks == 3 ? 6 : 4, count - 1);
             Vec3 mean = latest.subtract(ago(span)).scale(1D / span);
-            Vec3 recent = latest.subtract(ago(Math.min(2, span))).scale(1D / Math.min(2, span));
+            int recentSpan = Math.min(strideTicks == 3 ? 3 : 2, span);
+            Vec3 recent = latest.subtract(ago(recentSpan)).scale(1D / recentSpan);
             double speed = mean.horizontalDistance();
+            if (span >= 4) {
+                if (count > span + 1) velocityError = velocityError * 0.75D + mean.subtract(previousMean).horizontalDistance() * 0.25D;
+                previousMean = mean;
+            }
 
             double vertical = delta.y / Math.min(3, elapsed);
             if (tick != changedAt) vertical = velocity.y;
@@ -133,11 +145,11 @@ final class ProjectileIntercept {
                 reliable = true;
                 return;
             }
-            Vec3 prior = count > 8 ? ago(4).subtract(ago(8)).scale(0.25D) : Vec3.ZERO;
+            Vec3 prior = count > span * 2 ? ago(span).subtract(ago(span * 2)).scale(1D / span) : Vec3.ZERO;
             boolean turning = prior.x * mean.x + prior.z * mean.z < 0D && prior.horizontalDistance() > 0.10D;
             double dot = mean.x * recent.x + mean.z * recent.z;
             double shortSpeed = recent.horizontalDistance();
-            reliable = span == 4 && age() <= 1 && speed > 0.10D && shortSpeed > 0.07D
+            reliable = span >= 4 && age() <= 3 && speed > 0.10D && shortSpeed > 0.07D
                     && dot > speed * shortSpeed * 0.90D && (turning || speed > prior.horizontalDistance() - 0.055D)
                     && Math.abs(speed - shortSpeed) < 0.135D;
             // Smooth quantised strides without extrapolating a single burst as sprint speed.
@@ -146,9 +158,20 @@ final class ProjectileIntercept {
                 estimated = Math.min(0.22D, estimated + 0.025D);
             }
             if (turning && shortSpeed > speed) estimated = Math.max(estimated, Math.min(0.255D, shortSpeed));
-            if (speed < 0.40D) estimated = Math.min(0.285D, estimated);
             double scale = speed > 0.001D ? estimated / speed : 0D;
             velocity = new Vec3(mean.x * scale, vertical, mean.z * scale);
+            if (dot < 0D) {
+                // A reversal must not keep aiming along the previous strafe direction.
+                velocity = new Vec3(recent.x, vertical, recent.z);
+                reliable = false;
+            }
+        }
+
+        boolean confident(double ticks, double jitterTicks, double halfWidth) {
+            if (count < 4) return false;
+            double uncertainty = velocityError * Math.max(1D, ticks)
+                    + velocity.horizontalDistance() * Math.min(4D, jitterTicks) * 0.5D;
+            return uncertainty <= Math.max(0.10D, halfWidth - 0.04D);
         }
 
         double recentFloor() {
@@ -165,7 +188,7 @@ final class ProjectileIntercept {
             double dx = line.z / distance, dz = -line.x / distance;
             double lateral = velocity.x * dx + velocity.z * dz;
             if (quiet >= 4) return count == quiet + 1 || quiet >= 10;
-            if (count < 8 || age() > 1) return false;
+            if (count < 8 || age() > 3) return false;
             // Slow walking is still predictable if the path has been straight for
             // the whole observation window. A short pause in a strafe is different.
             Vec3 longStep = position.subtract(ago(7)).scale(1D / 7D);
@@ -180,7 +203,8 @@ final class ProjectileIntercept {
                 return Math.abs((old.x - position.x) * dx + (old.z - position.z) * dz) < 0.28D;
             }
             if (!reliable) return false;
-            Vec3 recent = position.subtract(ago(2)).scale(0.5D);
+            int recentSpan = strideTicks == 3 ? 3 : 2;
+            Vec3 recent = position.subtract(ago(recentSpan)).scale(1D / recentSpan);
             if (recent.horizontalDistance() < velocity.horizontalDistance() * 0.65D) return false;
 
             // With repeated reversals, a constant-velocity forecast that crosses

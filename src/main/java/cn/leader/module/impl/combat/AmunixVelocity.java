@@ -1,5 +1,7 @@
 package cn.leader.module.impl.combat;
 
+import cn.leader.module.impl.movement.AntiVoid;
+import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.module.impl.movement.NoSlow;
 import cn.leader.module.impl.movement.Scaffold;
 import cn.leader.module.value.impl.BoolValue;
@@ -143,6 +145,24 @@ public final class AmunixVelocity implements IMinecraft {
         if (installed != null) installed.reset();
     }
 
+    public static void yieldForAntiVoid() {
+        AmunixVelocity pipeline = installed;
+        if (pipeline == null) return;
+        try {
+            if (pipeline.delay.buffering() && pipeline.sameSession()) {
+                pipeline.release(false, "AntiVoid 接管");
+            }
+        } finally {
+            // Also discard any click waiting on this tick's rotation callback.
+            pipeline.reset();
+        }
+    }
+
+    // Let a guard use this tick without handing its movement over to Speed or Flight.
+    public static boolean reservesMovement() {
+        return responseActive() || (mc.isSameThread() && OutboundBuffer.reserved());
+    }
+
     public static boolean ownsActions() {
         return (actionWindowActive() && !installed.guardTurn) || (mc.isSameThread() && OutboundBuffer.reserved());
     }
@@ -178,13 +198,14 @@ public final class AmunixVelocity implements IMinecraft {
 
     private static boolean responseActive() {
         AmunixVelocity pipeline = installed;
-        return pipeline != null && mc.isSameThread() && pipeline.sameSession()
+        return pipeline != null && mc.isSameThread() && pipeline.sameSession() && !AntiVoid.controlsMovement(pipeline.player)
                 && (pipeline.delay.buffering() || pipeline.reducing());
     }
 
     public static boolean allow(Packet<?> packet, PacketListener listener) {
         if (!(listener instanceof ClientPacketListener connection) || installed == null || !mc.isSameThread()
                 || connection != mc.getConnection() || packet instanceof ClientboundBundlePacket) return true;
+        if (AntiVoid.controlsMovement(mc.player)) return true;
         return installed.receive(packet);
     }
 
@@ -198,6 +219,14 @@ public final class AmunixVelocity implements IMinecraft {
         if (!ready()) {
             if (mc.player != null && packet instanceof ClientboundSetEntityMotionPacket m && m.id() == mc.player.getId())
                 skipped("跳过击退 · " + (mc.player.isSpectator() ? "旁观" : mc.player.isDeadOrDying() ? "死亡" : "会话不可用"));
+            return true;
+        }
+        // Dash handles the original packet later in ClientPacketListener. Do not
+        // queue it here or let a later damage signal arm Reduce for the same hit.
+        if (dashBusy()) {
+            if (debug.getValue() && packet instanceof ClientboundSetEntityMotionPacket motion && motion.id() == player.getId()) {
+                skipped("Delay / AttackReduce 跳过 · Dash 已接管");
+            }
             return true;
         }
         // Observe the original receive order, including packets waiting in the Delay FIFO.
@@ -335,8 +364,16 @@ public final class AmunixVelocity implements IMinecraft {
         scaffold().yieldForVelocity();
     }
 
+    private boolean dashBusy() {
+        if (!DashSession.away()) return false;
+        clearCorrection();
+        damageWait = -1;
+        return true;
+    }
+
     private boolean canArm() {
-        return enabled() && sameSession() && player.isAlive() && !player.isSpectator() && reduceEnabled.getValue();
+        return enabled() && sameSession() && !AntiVoid.controlsMovement(player)
+                && !DashSession.away() && player.isAlive() && !player.isSpectator() && reduceEnabled.getValue();
     }
 
     private void release(boolean arm, String reason) {
@@ -362,6 +399,10 @@ public final class AmunixVelocity implements IMinecraft {
 
     public static void tick() {
         AmunixVelocity pipeline = installed;
+        if (AntiVoid.controlsMovement(mc.player)) {
+            OutboundBuffer.tick(false);
+            return;
+        }
         boolean staged = pipeline != null && !pipeline.guardPriority.getValue();
         // With guard priority enabled, preserve the original tick-head arbitration.
         if (!staged) OutboundBuffer.tick(responseActive());
@@ -378,7 +419,7 @@ public final class AmunixVelocity implements IMinecraft {
         if (awaitingRotation) skipped("AttackReduce 跳过 · 本 tick 未收到转向回调");
         // A paused/skipped player tick cannot carry an input into the next tick.
         awaitingRotation = false;
-        if (!ready()) return;
+        if (!ready() || dashBusy()) return;
         if (correctionTicks > 0 && (!fakeCheck.getValue() || --correctionTicks == 0)) {
             if (pendingMotionTicks > 0 && fakeCheck.getValue()) skipped("Fake Check · 忽略位置纠正附带的速度");
             clearCorrection();

@@ -13,7 +13,8 @@ public class MixinKeyboard implements IMinecraft {
 
     @Inject(method = "keyPress", at = @At(value="HEAD"))
     private void onKey(long window, int action, net.minecraft.client.input.KeyEvent keyEvent, CallbackInfo ci) {
-        if (action == 1) {
+        // Media keys can be reported as GLFW_KEY_UNKNOWN (-1), also used by unbound modules.
+        if (action == org.lwjgl.glfw.GLFW.GLFW_PRESS && keyEvent.key() > 0) {
             KeyEvent event = new KeyEvent(keyEvent.key());
             instance.getEventManager().call(event);
         }

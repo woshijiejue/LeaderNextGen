@@ -1,12 +1,15 @@
 package cn.injection;
 
 import cn.leader.Client;
+import cn.leader.module.impl.movement.AntiVoid;
+import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.event.impl.*;
 import cn.leader.manager.RotationManager;
 import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.combat.AmunixVelocity;
 import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.movement.NoSlow;
+import net.minecraft.world.entity.player.Input;
 import cn.leader.util.IMinecraft;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.mojang.authlib.GameProfile;
@@ -31,7 +34,35 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LocalPlayer.class)
-public abstract class MixinClientPlayerEntity extends AbstractClientPlayer implements IMinecraft {
+public abstract class MixinClientPlayerEntity extends AbstractClientPlayer implements IMinecraft, AntiVoid.MovementSync {
+    @Shadow private boolean wasSprinting;
+    @Shadow private Input lastSentInput;
+
+    @Override
+    public AntiVoid.SentMovement leader$movement() {
+        return new AntiVoid.SentMovement(new Vec3(xLast, yLast, zLast), yRotLast, xRotLast,
+                lastOnGround, lastHorizontalCollision, wasSprinting, lastSentInput);
+    }
+
+    @Override
+    public void leader$restore(AntiVoid.SentMovement state) {
+        xLast = state.position().x;
+        yLast = state.position().y;
+        zLast = state.position().z;
+        yRotLast = state.yaw();
+        xRotLast = state.pitch();
+        lastOnGround = state.ground();
+        lastHorizontalCollision = state.collision();
+        wasSprinting = state.sprint();
+        lastSentInput = state.input();
+        positionReminder = 20;
+    }
+
+    @Inject(method = "closeContainer", at = @At("HEAD"))
+    private void leader$finishAntiVoid(CallbackInfo ci) {
+        AntiVoid.finishBeforeClose();
+    }
+
 
     @Shadow
     public ClientInput input;
@@ -90,6 +121,11 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
 
     @Inject(method = "move", at = @At("HEAD"), cancellable = true)
     private void move(final MoverType movementType, final Vec3 movement, final CallbackInfo ci) {
+        DashSession dash = DashSession.current();
+        if (dash != null && dash.isHeld()) {
+            ci.cancel();
+            return;
+        }
         MoveEvent event = new MoveEvent(movement.x, movement.y, movement.z);
         instance.getEventManager().call(event);
 
@@ -150,6 +186,25 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
     @Inject(method = "sendPosition", at = @At("HEAD"), cancellable = true)
     private void sendMovementPackets(final CallbackInfo ci) {
         this.sendIsSprintingIfNeeded();
+
+        // This mixin replaces vanilla sendPosition, so the dash decision must run here.
+        DashSession dash = DashSession.current();
+        if (dash != null) {
+            boolean forcePosition = dash.sendsAnyway();
+            if (dash.isHeld()) {
+                this.positionReminder = 0;
+                this.xLast = getX();
+                this.yLast = getY();
+                this.zLast = getZ();
+            } else if (forcePosition) {
+                this.positionReminder = 20;
+            }
+            if (dash.looksAway()) {
+                dash.sendLook((LocalPlayer) (Object) this);
+                ci.cancel();
+                return;
+            }
+        }
 
         if (this.isControlledCamera()) {
             MotionEvent event = new MotionEvent(this.getX(), this.getY(), this.getZ(), this.getYRot(), this.getXRot(), this.onGround(), this.horizontalCollision);

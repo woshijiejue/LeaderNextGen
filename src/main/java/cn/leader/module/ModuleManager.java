@@ -12,7 +12,10 @@ import cn.leader.module.impl.combat.Velocity;
 import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.misc.Disabler;
 import cn.leader.module.impl.misc.Timer;
+import cn.leader.module.impl.movement.AntiVoid;
 import cn.leader.module.impl.movement.FastWeb;
+import cn.leader.module.impl.movement.Flight;
+import cn.leader.module.impl.movement.Speed;
 import cn.leader.module.impl.movement.NoSlow;
 import cn.leader.module.impl.movement.Scaffold;
 import cn.leader.module.impl.movement.Sprint;
@@ -58,6 +61,8 @@ public class ModuleManager implements IMinecraft {
                  new MaterialBar(),
                  new WaterMark(),
                  new Strafe(),
+                 new Speed(),
+                 new Flight(),
                  new WorldTweaks(),
                  new RainEffects(),
                  new MusicOverlay(),
@@ -75,6 +80,7 @@ public class ModuleManager implements IMinecraft {
                  new ClientSetting(),
                  new NetEaseMusic(),
                  new ESP(),
+                 new AntiVoid(),
                  new FastWeb(),
                  new Scaffold(),
                  new TargetHUD(),
@@ -132,7 +138,7 @@ public class ModuleManager implements IMinecraft {
 
     @EventTarget
     private void onKey(KeyEvent event) {
-        if (event.getKey() == 0 || mc.gui.screen() != null) return;
+        if (event.getKey() <= 0 || mc.gui.screen() != null) return;
 
         for (Module module : moduleMap.values()) {
             if (module.getKey() == event.getKey()) {

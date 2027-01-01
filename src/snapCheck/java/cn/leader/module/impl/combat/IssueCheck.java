@@ -17,6 +17,15 @@ public final class IssueCheck {
         Vec3 exposed = KillAura.exposedPoint(eye, box, 6D, p -> p.x >= -.01D);
         check(exposed != null && exposed.x >= -.01D, "find exposed collision-box point");
         check(KillAura.exposedPoint(eye, box, 1D, p -> false) == null, "respect reach and ray");
+
+        AuraVisibility visible = new AuraVisibility(box.move(-eye.x, -eye.y, -eye.z));
+        visible.subtract(new AABB(-1, -2, 2, 0, 2, 3));
+        check(!visible.faces().isEmpty(), "partially exposed collision box");
+        Vec3 ray = AuraVisibility.center(visible.faces().getFirst()).normalize();
+        check(ray.x > 0 && box.clip(eye, eye.add(ray.scale(6))).isPresent(), "aim at the uncovered face");
+        check(box.clip(eye, eye.add(ray)).isEmpty(), "respect reach");
+        visible.subtract(new AABB(-1, -2, 2, 1, 2, 3));
+        check(visible.faces().isEmpty(), "fully occluded collision box");
         System.out.println("Issue checks passed");
     }
 

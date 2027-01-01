@@ -5,6 +5,7 @@ import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.MotionEvent;
 import cn.leader.event.impl.PacketEvent;
 import cn.leader.event.impl.WorldEvent;
+import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.util.IMinecraft;
 import cn.leader.module.impl.combat.AmunixVelocity;
 import net.minecraft.client.player.LocalPlayer;
@@ -32,7 +33,7 @@ public final class ActionWindow implements IMinecraft {
     }
 
     public static boolean isUsed() {
-        return used || AmunixVelocity.ownsActions();
+        return used || AmunixVelocity.ownsActions() || DashSession.away();
     }
 
     public static boolean attackedThisWindow() {
@@ -41,7 +42,7 @@ public final class ActionWindow implements IMinecraft {
 
     // Motion POST resets the interaction window, but all combat modules share one attack per player tick.
     public static boolean tryClaimAttack() {
-        if (AmunixVelocity.ownsActions()) return false;
+        if (AmunixVelocity.ownsActions() || DashSession.away()) return false;
         LocalPlayer player = mc.player;
         if (player == null || (attackPlayer == player && attackTick == player.tickCount)) return false;
         attackPlayer = player;

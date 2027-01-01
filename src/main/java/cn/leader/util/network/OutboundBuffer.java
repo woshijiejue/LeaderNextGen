@@ -14,6 +14,8 @@ public final class OutboundBuffer implements IMinecraft {
     private static Connection connection;
     private static LocalPlayer player;
     private static ClientLevel level;
+    // AntiVoid owns its own rollback queue. This token excludes every competing writer.
+    private static final Object ANTI_VOID = new Object();
     private static Object owner;
     private static boolean reserved;
     private static boolean draining;
@@ -59,8 +61,21 @@ public final class OutboundBuffer implements IMinecraft {
         return owns(requester) ? writes.size() : 0;
     }
 
+    public static synchronized boolean beginAntiVoid(Connection target) {
+        if (draining || !bind(target) || owner == ANTI_VOID) return false;
+        finish(owner, true);
+        if (connection != target || !current()) return false;
+        reserved = false;
+        owner = ANTI_VOID;
+        return true;
+    }
+
+    public static synchronized void endAntiVoid(Connection target) {
+        if (connection == target && owner == ANTI_VOID) owner = null;
+    }
+
     public static synchronized void reserve(Connection target) {
-        if (!bind(target)) return;
+        if (draining || !bind(target) || owner == ANTI_VOID) return;
         reserved = true;
         finish(owner, true);
     }
@@ -76,7 +91,8 @@ public final class OutboundBuffer implements IMinecraft {
 
     // Called only after every event listener had the chance to cancel the send.
     public static synchronized boolean enqueue(Connection target, Packet<?> packet, Object inventoryOwner, Runnable write) {
-        if (draining || (owner == null && inventoryOwner == null) || !bind(target) || reserved) return false;
+        if (draining || (owner == null && inventoryOwner == null) || !bind(target)
+                || owner == ANTI_VOID || reserved) return false;
         if (owner == null && inventoryOwner != null) owner = inventoryOwner;
         if (owner == null) return false;
         if (owner instanceof GuardBlink guard) {

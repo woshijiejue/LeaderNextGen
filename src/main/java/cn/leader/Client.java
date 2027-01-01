@@ -6,6 +6,7 @@ import cn.leader.event.base.EventManager;
 import cn.leader.manager.RotationManager;
 import cn.leader.manager.TargetManager;
 import cn.leader.module.ModuleManager;
+import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.module.impl.visual.PotionHUD;
 import cn.leader.module.impl.visual.WaterFilm;
 import cn.leader.ui.clickgui.ClickGUIScreen;
@@ -46,6 +47,7 @@ public class Client implements IMinecraft {
     public void init() {
         eventManager =  new EventManager();
         moduleManager  = new ModuleManager();
+        DashSession.register();
         commandManager = new CommandManager();
         configManager = new ConfigManager();
         targetManager = new TargetManager();

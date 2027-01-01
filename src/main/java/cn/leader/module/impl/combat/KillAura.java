@@ -218,10 +218,11 @@ public class KillAura extends Module {
             this.aimRotation = null;
             clearRequest();
         } else {
-            this.aimRotation = RotationUtil.getRotations(aimPoint(aimTarget));
+            this.aimRotation = anglesFor(aimTarget);
             boolean combatPriority = aimOnly || attackReady(autoBlockMode(), pendingExtraAttack());
             instance.getRotationManager().request(this, this.aimRotation, requestSpeed(), correction(),
-                    SmoothMode.LINEAR, combatPriority ? Priority.COMBAT : Priority.MEDIUM);
+                    rotation.is("Smooth") ? SmoothMode.VECTOR : SmoothMode.LINEAR,
+                    combatPriority ? Priority.COMBAT : Priority.MEDIUM);
         }
     }
 
@@ -772,6 +773,16 @@ public class KillAura extends Module {
 
     private double rotationRange() {
         return Math.max(attackRange(), this.rotationRange.getValue().doubleValue());
+    }
+
+    // Only refine the direction for the already selected target. A failed probe
+    // must not change target order, attack eligibility or the block interaction.
+    private float[] anglesFor(LivingEntity entity) {
+        double reach = entity == target ? attackRange() : rotationRange();
+        double wallReach = throughWalls.getValue() ? wallsRange.getValue() : 0D;
+        float[] angles = new AuraAim(mc.player, entity, reach, wallReach)
+                .find(exposedHitbox.getValue(), RotationManager.currentRotations);
+        return angles != null ? angles : RotationUtil.getRotations(aimPoint(entity));
     }
 
     private Vec3 aimPoint(LivingEntity entity) {

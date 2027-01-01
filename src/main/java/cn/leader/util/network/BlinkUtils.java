@@ -3,7 +3,6 @@ package cn.leader.util.network;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.PacketEvent;
 import cn.leader.util.IMinecraft;
-import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
@@ -17,7 +16,7 @@ import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import java.util.concurrent.LinkedBlockingDeque;
 
 public class BlinkUtils implements IMinecraft {
-    private static final LinkedBlockingDeque<Packet<ClientGamePacketListener>> serverPackets = new LinkedBlockingDeque<>();
+    private static final LinkedBlockingDeque<Packet<?>> serverPackets = new LinkedBlockingDeque<>();
     public static boolean delaying = false;
     private static volatile Hold hold;
 
@@ -96,7 +95,7 @@ public class BlinkUtils implements IMinecraft {
         delaying = false;
     }
 
-    public static LinkedBlockingDeque<Packet<ClientGamePacketListener>> getServerPackets() {
+    public static LinkedBlockingDeque<Packet<?>> getServerPackets() {
         return serverPackets;
     }
 
@@ -118,14 +117,13 @@ public class BlinkUtils implements IMinecraft {
 
         event.setCancelled();
         synchronized (serverPackets) {
-            serverPackets.add((Packet<ClientGamePacketListener>) packet);
+            serverPackets.add(packet);
         }
     }
     public static void handleDelayPackets() {
         synchronized (serverPackets) {
             while (!serverPackets.isEmpty()) {
-                Packet<ClientGamePacketListener> packet = serverPackets.poll();
-                packet.handle(mc.getConnection());
+                PacketUtil.receivePacket(serverPackets.poll());
             }
         }
     }

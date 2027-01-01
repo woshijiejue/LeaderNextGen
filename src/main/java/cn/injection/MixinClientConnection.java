@@ -2,6 +2,7 @@ package cn.injection;
 
 import cn.leader.event.impl.PacketEvent;
 import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.movement.AntiVoid;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.network.IncomingPacketGate;
 import cn.leader.util.network.OutboundBuffer;
@@ -38,12 +39,24 @@ public abstract class MixinClientConnection implements IMinecraft {
         // The integrated server also uses Connection.send. Only dispatch outbound
         // events from the current client session, never the server's replies.
         if (mc.player == null || mc.level == null || mc.player.connection.getConnection() != (Object) this) return;
-        if (PacketUtil.getPackets().remove(packet)) return;
+        boolean bypass = PacketUtil.getPackets().remove(packet);
+        PacketEvent event = null;
+        if (!bypass) {
+            event = new PacketEvent(packet, PacketEvent.Type.Send);
+            instance.getEventManager().call(event);
+            if (event.isCancelled()) {
+                AntiVoid.cancelled(packet);
+                ci.cancel();
+                return;
+            }
+        }
 
-        PacketEvent event = new PacketEvent(packet, PacketEvent.Type.Send);
-        instance.getEventManager().call(event);
-
-        if (event.isCancelled() || OutboundBuffer.enqueue((Connection) (Object) this, packet,
+        // A bypass skips the event bus, but still belongs to a live prediction.
+        if (AntiVoid.holding(this)) {
+            if (AntiVoid.outgoing(packet, () -> sendPacket(packet, listener, false))) ci.cancel();
+            return;
+        }
+        if (event != null && OutboundBuffer.enqueue((Connection) (Object) this, packet,
                 event.inventoryOwner(), () -> sendPacket(packet, listener, false))) {
             ci.cancel();
         }

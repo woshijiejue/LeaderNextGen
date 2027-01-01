@@ -134,7 +134,7 @@ public final class EntityUtil implements IMinecraft {
 
     public static InteractionResult interactItem(Player player, InteractionHand hand, float yaw, float pitch) {
         ((MultiPlayerGameModeAccessor)mc.gameMode).callSyncSelectedSlot();
-        MutableObject<InteractionResult> mutableObject = new MutableObject();
+        MutableObject<InteractionResult> mutableObject = new MutableObject<>();
         ((MultiPlayerGameModeAccessor)mc.gameMode).callSendSequencedPacket(mc.level, (sequence) -> {
             ServerboundUseItemPacket playerInteractItemC2SPacket = new ServerboundUseItemPacket(hand, sequence, yaw, pitch);
             ItemStack itemStack = player.getItemInHand(hand);
@@ -157,7 +157,7 @@ public final class EntityUtil implements IMinecraft {
                 return playerInteractItemC2SPacket;
             }
         });
-        return (InteractionResult)mutableObject.getValue();
+        return mutableObject.get();
     }
 
     private EntityUtil() {

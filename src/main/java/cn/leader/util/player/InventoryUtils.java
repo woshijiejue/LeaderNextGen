@@ -294,7 +294,7 @@ public final class InventoryUtils {
         double addTotal = 0;
 
         for (var entry : comp.modifiers()) {
-            if (entry.slot() != EquipmentSlotGroup.MAINHAND || !entry.attribute().is(Attributes.ATTACK_DAMAGE)) {
+            if (entry.slot() != EquipmentSlotGroup.MAINHAND || !entry.attribute().value().equals(Attributes.ATTACK_DAMAGE.value())) {
                 continue;
             }
 
@@ -446,7 +446,7 @@ public final class InventoryUtils {
 
         if (modifiers != null) {
             for (var entry : modifiers.modifiers()) {
-                if (entry.attribute().is(Attributes.ARMOR)) {
+                if (entry.attribute().value().equals(Attributes.ARMOR.value())) {
                     var mod = entry.modifier();
 
                     if (mod.operation() == AttributeModifier.Operation.ADD_VALUE) {
@@ -454,7 +454,7 @@ public final class InventoryUtils {
                     }
                 }
 
-                if (entry.attribute().is(Attributes.ARMOR_TOUGHNESS)) {
+                if (entry.attribute().value().equals(Attributes.ARMOR_TOUGHNESS.value())) {
                     var mod = entry.modifier();
 
                     if (mod.operation() == AttributeModifier.Operation.ADD_VALUE) {

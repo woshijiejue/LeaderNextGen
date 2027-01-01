@@ -1,6 +1,12 @@
 package cn.injection;
 
 import cn.leader.module.impl.combat.AutoWeapon;
+import cn.leader.module.impl.movement.AntiVoid;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.phys.BlockHitResult;
 import cn.leader.module.impl.player.AutoTool;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -16,6 +22,19 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(MultiPlayerGameMode.class)
 public abstract class MixinMultiPlayerGameMode implements IMinecraft {
+    @Inject(method = "useItemOn", at = @At("HEAD"), cancellable = true)
+    private void leader$stagePlacement(LocalPlayer player, InteractionHand hand, BlockHitResult hit,
+                                       CallbackInfoReturnable<InteractionResult> cir) {
+        if (player.getItemInHand(hand).getItem() instanceof BlockItem && AntiVoid.beforeBlockAction()) {
+            cir.setReturnValue(InteractionResult.FAIL);
+        }
+    }
+
+    @Inject(method = {"startDestroyBlock", "continueDestroyBlock"}, at = @At("HEAD"), cancellable = true)
+    private void leader$stageMining(BlockPos pos, Direction face, CallbackInfoReturnable<Boolean> cir) {
+        if (AntiVoid.beforeBlockAction()) cir.setReturnValue(false);
+    }
+
     @Inject(method = "startDestroyBlock", at = @At("HEAD"))
     private void leader$startMining(BlockPos pos, Direction face, CallbackInfoReturnable<Boolean> cir) {
         if (mc.player == null || mc.level == null || mc.gameMode == null || instance == null) return;
