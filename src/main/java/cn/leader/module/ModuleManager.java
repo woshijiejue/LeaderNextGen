@@ -55,6 +55,7 @@ public class ModuleManager implements IMinecraft {
                   new CustomFont(),
                   new PostProcessing(),
                   new NoHurtCam(),
+                 new NoFov(),
                  new NoFog(),
                  new Brightness(),
                  new ModuleList(),

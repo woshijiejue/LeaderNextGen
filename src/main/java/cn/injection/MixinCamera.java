@@ -1,5 +1,7 @@
 package cn.injection;
 
+import cn.leader.Client;
+import cn.leader.module.impl.visual.NoFov;
 import cn.leader.util.render.Atmosphere;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
@@ -14,6 +16,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Camera.class)
 public abstract class MixinCamera {
@@ -22,6 +25,7 @@ public abstract class MixinCamera {
     @Shadow private Vec3 position;
     @Shadow private float yRot;
     @Shadow private float xRot;
+    @Shadow private boolean isPanoramicMode;
     @Shadow protected abstract void setRotation(float yaw, float pitch);
     @Shadow protected abstract void setPosition(Vec3 position);
     @Shadow private float getMaxZoom(float distance) { throw new AssertionError(); }
@@ -34,6 +38,30 @@ public abstract class MixinCamera {
     @Unique private int leader$teleport;
     @Unique private CameraType leader$perspective;
     @Unique private Entity leader$subject;
+
+    @Unique
+    private NoFov leader$activeNoFov() {
+        Client client = Client.instance;
+        if (client == null || client.getModuleManager() == null || isPanoramicMode) return null;
+        NoFov noFov = client.getModuleManager().getModule(NoFov.class);
+        return noFov != null && noFov.isEnabled() ? noFov : null;
+    }
+
+    @Inject(method = "calculateFov", at = @At("HEAD"), cancellable = true)
+    private void leader$fixedFov(float partialTick, CallbackInfoReturnable<Float> callback) {
+        NoFov noFov = leader$activeNoFov();
+        if (noFov != null) {
+            callback.setReturnValue(noFov.fov.getValue());
+        }
+    }
+
+    @Inject(method = "calculateHudFov", at = @At("HEAD"), cancellable = true)
+    private void leader$fixedHudFov(float partialTick, CallbackInfoReturnable<Float> callback) {
+        if (leader$activeNoFov() != null) {
+            // Keep the vanilla hand projection stable when entering fluid or dying.
+            callback.setReturnValue(Camera.BASE_HUD_FOV);
+        }
+    }
 
     @Inject(method = "alignWithEntity", at = @At("HEAD"))
     private void resetFollowWhenViewChanges(float partialTick, CallbackInfo callback) {
