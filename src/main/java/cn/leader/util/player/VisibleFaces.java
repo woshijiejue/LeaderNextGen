@@ -1,4 +1,4 @@
-package cn.leader.module.impl.combat.killaura;
+package cn.leader.util.player;
 
 import net.minecraft.core.Direction.Axis;
 import net.minecraft.world.phys.AABB;
@@ -8,12 +8,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** Convex pieces of the target's entry faces. All coordinates are relative to the eye. */
-final class AuraVisibility {
+public final class VisibleFaces {
     private static final Axis[] AXES = Axis.values();
     private static final int MAX_PIECES = 48;
     private List<List<Vec3>> faces = new ArrayList<>();
 
-    AuraVisibility(AABB box) {
+    public VisibleFaces(AABB box) {
         for (int i = 0; i < AXES.length; i++) {
             Axis axis = AXES[i];
             double depth = Math.clamp(0D, box.min(axis), box.max(axis));
@@ -25,14 +25,14 @@ final class AuraVisibility {
         }
     }
 
-    List<List<Vec3>> faces() {
+    public List<List<Vec3>> faces() {
         return faces;
     }
 
     // A box casts a convex shadow bounded by its near faces and planes through
     // the eye and silhouette edges. Keep the outside of each plane, then
     // continue clipping only the inside. No fixed inset can erase a thin strip.
-    void subtract(AABB obstacle) {
+    public void subtract(AABB obstacle) {
         List<List<Vec3>> remaining = new ArrayList<>();
         for (List<Vec3> face : faces) {
             List<Vec3> inside = face;
@@ -79,7 +79,7 @@ final class AuraVisibility {
         return inside;
     }
 
-    static Vec3 center(List<Vec3> face) {
+    public static Vec3 center(List<Vec3> face) {
         Vec3 sum = Vec3.ZERO;
         for (Vec3 point : face) sum = sum.add(point);
         return sum.scale(1D / face.size());
@@ -87,7 +87,7 @@ final class AuraVisibility {
 
     // The perpendicular projection onto the original face is tried on the
     // fast path. After clipping, the closest remaining point may lie on an edge.
-    static Vec3 closestEdge(List<Vec3> face) {
+    public static Vec3 closestEdge(List<Vec3> face) {
         Vec3 best = face.getLast(), start = best;
         for (Vec3 end : face) {
             Vec3 edge = end.subtract(start);

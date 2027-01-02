@@ -68,6 +68,11 @@ public final class PanelRenderer implements IMinecraft {
 
     public static void drawEffects(Canvas canvas, float x, float y, float width, float height, float radius,
                                    float alpha, int glowColor, boolean requireFrostedCards) {
+        drawEffects(canvas, x, y, width, height, radius, alpha, glowColor, requireFrostedCards, 1F);
+    }
+
+    public static void drawEffects(Canvas canvas, float x, float y, float width, float height, float radius,
+                                   float alpha, int glowColor, boolean requireFrostedCards, float glowStrength) {
         if (width <= 0F || height <= 0F || alpha <= 0.01F) return;
         PostProcessing post = instance.getModuleManager().getModule(PostProcessing.class);
         SkiaManager skia = instance.getSkiaManager();
@@ -75,7 +80,7 @@ public final class PanelRenderer implements IMinecraft {
         if (post == null || !(blur || post.shadowActive() || post.glowActive())) return;
         try (Path shape = new Path()) {
             shape.addRRect(RRect.makeXYWH(x, y, width, height, radius));
-            drawEffects(canvas, shape, alpha, glowColor, post, skia, blur);
+            drawEffects(canvas, shape, alpha, glowColor, post, skia, blur, glowStrength);
         }
     }
 
@@ -84,7 +89,7 @@ public final class PanelRenderer implements IMinecraft {
         PostProcessing post = instance.getModuleManager().getModule(PostProcessing.class);
         if (post == null) return;
         SkiaManager skia = instance.getSkiaManager();
-        drawEffects(canvas, shape, alpha, glowColor, post, skia, hasBackdrop(post, skia, true));
+        drawEffects(canvas, shape, alpha, glowColor, post, skia, hasBackdrop(post, skia, true), 1F);
     }
 
     private static boolean hasBackdrop(PostProcessing post, SkiaManager skia, boolean requireFrostedCards) {
@@ -93,8 +98,9 @@ public final class PanelRenderer implements IMinecraft {
     }
 
     private static void drawEffects(Canvas canvas, Path shape, float alpha, int glowColor,
-                                    PostProcessing post, SkiaManager skia, boolean blur) {
-        if (post.shadowActive() || post.glowActive()) {
+                                    PostProcessing post, SkiaManager skia, boolean blur, float glowStrength) {
+        boolean glow = glowStrength > 0F && post.glowActive();
+        if (post.shadowActive() || glow) {
             canvas.save();
             try {
                 canvas.clipPath(shape, ClipMode.DIFFERENCE, true);
@@ -104,10 +110,10 @@ public final class PanelRenderer implements IMinecraft {
                             SkiaRender.alpha(0xFF000000, post.shadowAlpha.getValue() * alpha));
                     canvas.translate(0F, -1F);
                 }
-                if (post.glowActive()) {
+                if (glow) {
                     int color = glowColor == 0 ? accent(0) : glowColor;
                     SkiaRender.blurredPath(canvas, shape, post.glowRadius.getValue(),
-                            SkiaRender.alpha(color | 0xFF000000, post.glowAlpha.getValue() * alpha));
+                            SkiaRender.alpha(color | 0xFF000000, post.glowAlpha.getValue() * alpha * glowStrength));
                 }
             } finally {
                 canvas.restore();

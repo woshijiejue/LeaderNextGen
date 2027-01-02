@@ -5,7 +5,7 @@ import cn.leader.module.Module;
 import cn.leader.module.value.impl.NumberValue;
 
 public class NoFov extends Module {
-    public final NumberValue fov = new NumberValue("FOV", 90, 30, 110, 1);
+    public final NumberValue fov = new NumberValue("FOV", 90, 30, 180, 1);
 
     public NoFov() {
         super("NoFov", Category.Visual);

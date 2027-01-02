@@ -1,5 +1,7 @@
 package cn.leader.module.impl.combat.killaura;
 
+import cn.leader.util.player.VisibleFaces;
+
 import cn.leader.module.impl.combat.KillAura;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -19,10 +21,10 @@ public final class IssueCheck {
         check(exposed != null && exposed.x >= -.01D, "find exposed collision-box point");
         check(KillAura.exposedPoint(eye, box, 1D, p -> false) == null, "respect reach and ray");
 
-        AuraVisibility visible = new AuraVisibility(box.move(-eye.x, -eye.y, -eye.z));
+        VisibleFaces visible = new VisibleFaces(box.move(-eye.x, -eye.y, -eye.z));
         visible.subtract(new AABB(-1, -2, 2, 0, 2, 3));
         check(!visible.faces().isEmpty(), "partially exposed collision box");
-        Vec3 ray = AuraVisibility.center(visible.faces().getFirst()).normalize();
+        Vec3 ray = VisibleFaces.center(visible.faces().getFirst()).normalize();
         check(ray.x > 0 && box.clip(eye, eye.add(ray.scale(6))).isPresent(), "aim at the uncovered face");
         check(box.clip(eye, eye.add(ray)).isEmpty(), "respect reach");
         visible.subtract(new AABB(-1, -2, 2, 1, 2, 3));

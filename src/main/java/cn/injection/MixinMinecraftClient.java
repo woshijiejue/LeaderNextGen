@@ -9,6 +9,7 @@ import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.impl.combat.Backtrack;
 import cn.leader.module.impl.movement.NoSlow;
+import cn.leader.module.impl.player.BedBreaker;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.client.Minecraft;
@@ -72,6 +73,12 @@ public abstract class MixinMinecraftClient implements IMinecraft {
     @Inject(method = "handleKeybinds", at = @At("HEAD"))
     private void leader$click(CallbackInfo ci) {
         Velocity.click();
+    }
+
+    @Inject(method = "continueAttack", at = @At("HEAD"), cancellable = true)
+    private void leader$mineBed(boolean held, CallbackInfo ci) {
+        BedBreaker breaker = instance.getModuleManager().getModule(BedBreaker.class);
+        if (breaker != null && breaker.isEnabled() && breaker.mine(held)) ci.cancel();
     }
 
     @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)

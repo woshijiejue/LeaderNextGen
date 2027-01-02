@@ -1,5 +1,7 @@
 package cn.leader.module.impl.combat.killaura;
 
+import cn.leader.util.player.VisibleFaces;
+
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
@@ -61,14 +63,14 @@ public final class AuraAim {
         if (!exposed) return wallAim;
         if (trace(current[0], current[1]) == Ray.VISIBLE) return current.clone();
 
-        AuraVisibility visible = new AuraVisibility(relative(box));
+        VisibleFaces visible = new VisibleFaces(relative(box));
         Set<Object> removed = new HashSet<>();
         while (traces < MAX_TRACES && removed.size() < MAX_OBSTACLES) {
             if (obstacle != null) subtract(visible, removed, obstacle);
             obstacle = null;
             for (List<Vec3> face : visible.faces()) {
-                Vec3 point = AuraVisibility.center(face);
-                if (point.lengthSqr() > reach * reach) point = AuraVisibility.closestEdge(face);
+                Vec3 point = VisibleFaces.center(face);
+                if (point.lengthSqr() > reach * reach) point = VisibleFaces.closestEdge(face);
                 aim = probe(point, true);
                 if (aim != null) return aim;
                 if (obstacle != null && !removed.contains(key(obstacle))) break;
@@ -88,7 +90,7 @@ public final class AuraAim {
         return hit instanceof BlockHitResult block ? block.getBlockPos() : ((EntityHitResult) hit).getEntity();
     }
 
-    private void subtract(AuraVisibility visible, Set<Object> removed, HitResult hit) {
+    private void subtract(VisibleFaces visible, Set<Object> removed, HitResult hit) {
         removed.add(key(hit));
         if (hit instanceof EntityHitResult entityHit) {
             Entity other = entityHit.getEntity();

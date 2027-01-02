@@ -36,7 +36,7 @@ public final class AutoTool extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (Velocity.ownsActions()) return;
+        if (Velocity.ownsActions() || getModule(BedBreaker.class).controlsTool()) return;
         if (event.isCancelled() || mc.gameMode == null || !mc.gameMode.isDestroying()
                 || !(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
             restore();
@@ -47,6 +47,7 @@ public final class AutoTool extends Module {
 
     // Called before vanilla samples the tool, including for a one-hit block.
     public void mine(BlockPos pos) {
+        if (getModule(BedBreaker.class).controlsTool()) return;
         LocalPlayer player = mc.player;
         if (owner != player) clear();
         if (player == null || mc.level == null || mc.gameMode == null || mc.gui.screen() != null

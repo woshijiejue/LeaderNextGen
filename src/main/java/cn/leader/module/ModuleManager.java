@@ -26,6 +26,7 @@ import cn.leader.module.impl.player.AntiAFK;
 import cn.leader.module.impl.player.AntiBot;
 import cn.leader.module.impl.player.AutoRespawn;
 import cn.leader.module.impl.player.AutoTool;
+import cn.leader.module.impl.player.BedBreaker;
 import cn.leader.module.impl.player.Blink;
 import cn.leader.module.impl.player.ChestAura;
 import cn.leader.module.impl.player.ChestStealer;
@@ -92,6 +93,7 @@ public class ModuleManager implements IMinecraft {
                  new InfoHUD(),
                  new PotionHUD(),
                  new AutoTool(),
+                 new BedBreaker(),
                  new FastPlace(),
                  new AutoRespawn(),
                  new AntiAFK(),

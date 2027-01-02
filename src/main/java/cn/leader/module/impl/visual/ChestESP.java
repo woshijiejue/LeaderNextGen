@@ -11,8 +11,6 @@ import cn.leader.util.render.MonolithTheme;
 import cn.leader.util.render.SkiaRender;
 import cn.leader.util.render.WorldHighlights;
 import cn.leader.util.render.WorldPalette;
-import com.mojang.blaze3d.pipeline.BlendFunction;
-import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.DepthStencilState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.platform.CompareOp;
@@ -42,13 +40,7 @@ import java.util.Comparator;
 import java.util.List;
 
 public final class ChestESP extends Module {
-    private static final RenderType GLOW = glowLines("chest_glow", CompareOp.GREATER_THAN_OR_EQUAL);
-    private static final RenderType GLOW_THROUGH = glowLines("chest_glow_through", CompareOp.ALWAYS_PASS);
-    private static final RenderType FILLED_THROUGH = RenderType.create("leader_chest_fill", RenderSetup.builder(
-            RenderPipeline.builder(RenderPipelines.DEBUG_FILLED_SNIPPET)
-                    .withLocation(Identifier.fromNamespaceAndPath("leadernextgen", "pipeline/chest_fill"))
-                    .withDepthStencilState(new DepthStencilState(CompareOp.ALWAYS_PASS, false))
-                    .build()).createRenderSetup());
+    private static final RenderType GLOW = WorldHighlights.glowLines("chest_glow", CompareOp.GREATER_THAN_OR_EQUAL);
     private static final int ENDER_OUTLINE = ColorUtil.interpolate(WorldPalette.SLATE, WorldPalette.ROSE, 0.48F);
     private static final RenderType SEE_THROUGH = RenderType.create("leader_chest_overlay", RenderSetup.builder(
             RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
@@ -67,14 +59,6 @@ public final class ChestESP extends Module {
     public ChestESP() {
         super("ChestESP", Category.Visual);
         setDescription("Highlight nearby chests and ender chests");
-    }
-
-    private static RenderType glowLines(String name, CompareOp depth) {
-        return RenderType.create("leader_" + name, RenderSetup.builder(RenderPipeline.builder(RenderPipelines.LINES_SNIPPET)
-                .withLocation(Identifier.fromNamespaceAndPath("leadernextgen", "pipeline/" + name))
-                .withDepthStencilState(new DepthStencilState(depth, false))
-                .withColorTargetState(new ColorTargetState(BlendFunction.LIGHTNING))
-                .build()).createRenderSetup());
     }
 
     @Override
@@ -141,11 +125,11 @@ public final class ChestESP extends Module {
         float distance = range.getValue();
         boolean filled = MonolithTheme.active();
         boolean through = throughWalls.getValue();
-        RenderType type = filled ? (through ? FILLED_THROUGH : RenderTypes.debugQuads())
+        RenderType type = filled ? (through ? WorldHighlights.FILL : RenderTypes.debugQuads())
                 : (through ? SEE_THROUGH : RenderTypes.linesTranslucent());
         float strength = filled ? glow.getValue() : 0F;
         if (strength > 0F) {
-            context.submitNodeCollector().submitCustomGeometry(context.poseStack(), through ? GLOW_THROUGH : GLOW,
+            context.submitNodeCollector().submitCustomGeometry(context.poseStack(), through ? WorldHighlights.GLOW : GLOW,
                     (pose, out) -> {
                         for (Chest chest : entries) {
                             if (frustum != null && !frustum.isVisible(chest.shape)) continue;
@@ -175,12 +159,18 @@ public final class ChestESP extends Module {
 
     /** A translucent outer shell with the same silhouette falloff as the chest overlay. */
     public static void submitBox(LevelRenderContext context, AABB worldBox, int tint, float opacity) {
+        submitBox(context, worldBox, tint, opacity, opacity);
+    }
+
+    public static void submitBox(LevelRenderContext context, AABB worldBox, int tint, float opacity, float glow) {
         var camera = context.levelState().cameraRenderState;
         if (camera.cullFrustum != null && !camera.cullFrustum.isVisible(worldBox)) return;
         AABB box = worldBox.move(camera.pos.scale(-1));
-        context.submitNodeCollector().submitCustomGeometry(context.poseStack(), GLOW_THROUGH,
-                (pose, out) -> drawGlow(pose, out, box, tint, opacity));
-        context.submitNodeCollector().submitCustomGeometry(context.poseStack(), FILLED_THROUGH,
+        if (glow > 0F) {
+            context.submitNodeCollector().submitCustomGeometry(context.poseStack(), WorldHighlights.GLOW,
+                    (pose, out) -> drawGlow(pose, out, box, tint, glow));
+        }
+        context.submitNodeCollector().submitCustomGeometry(context.poseStack(), WorldHighlights.FILL,
                 (pose, out) -> drawFaces(pose, out, box, SkiaRender.alpha(tint, .8F * opacity),
                         SkiaRender.alpha(tint, opacity), SkiaRender.alpha(tint, .9F * opacity)));
     }
@@ -209,8 +199,8 @@ public final class ChestESP extends Module {
                                  float x2, float y2, float z2, int tint, float intensity) {
         // Additive falloff in screen pixels keeps distant chests legible without enlarging the model.
         for (int layer = 0; layer < 5; layer++) {
-            float width = 1.35F + 0.82F * layer * layer;
-            int color = SkiaRender.alpha(tint, intensity * 0.62F / (1F + layer * layer));
+            float width = WorldHighlights.glowWidth(layer);
+            int color = SkiaRender.alpha(tint, intensity * WorldHighlights.glowOpacity(layer));
             WorldHighlights.line(pose, out, x, y, z, x2, y2, z2, width, color, color);
         }
     }

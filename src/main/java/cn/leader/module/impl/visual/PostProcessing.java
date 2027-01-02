@@ -19,6 +19,7 @@ public class PostProcessing extends Module {
     public final BoolValue raindropGlow = new BoolValue("Raindrop HUD Glow", true, RaindropTheme::active);
     public final NumberValue glowRadius = new NumberValue("Glow Radius", 12, 2, 30, 1, this::showGlowControls);
     public final NumberValue glowAlpha = new NumberValue("Glow Alpha", 0.45F, 0.05F, 1, 0.05F, this::showGlowControls);
+    public final BoolValue bedBreakerBar = new BoolValue("BedBreaker Bar", true);
     public final BoolValue screenDim = new BoolValue("ClickGUI Dim", true);
 
     public PostProcessing() {
@@ -33,6 +34,10 @@ public class PostProcessing extends Module {
             case "High" -> 2;
             default -> 4;
         };
+    }
+
+    public boolean bedBreakerBarActive() {
+        return isEnabled() && bedBreakerBar.getValue();
     }
 
     public boolean blurActive() {
