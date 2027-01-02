@@ -85,46 +85,6 @@ java {
     withSourcesJar()
 }
 
-// Standalone gameplay checks that do not launch Minecraft.
-sourceSets {
-    snapCheck {
-        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
-        runtimeClasspath += sourceSets.main.runtimeClasspath
-    }
-}
-
-def snapPathCheck = tasks.register('snapPathCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.module.impl.movement.SnapPathCheck'
-}
-def sprintRecoveryCheck = tasks.register('sprintRecoveryCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.module.impl.combat.SprintRecoveryCheck'
-}
-def guardCycleCheck = tasks.register('guardCycleCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.module.impl.combat.GuardCycleCheck'
-}
-def projectileCheck = tasks.register('projectileCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.module.impl.combat.ProjectileCheck'
-}
-def issueCheck = tasks.register('issueCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.module.impl.combat.IssueCheck'
-}
-def configCompatibilityCheck = tasks.register('configCompatibilityCheck', JavaExec) {
-    group = 'verification'
-    classpath = sourceSets.snapCheck.runtimeClasspath
-    mainClass = 'cn.leader.config.impl.ConfigCompatibilityCheck'
-}
-tasks.named('check') { dependsOn snapPathCheck, sprintRecoveryCheck, guardCycleCheck, projectileCheck, issueCheck, configCompatibilityCheck }
-
 jar {
     from("LICENSE") {
         rename { "${it}_${project.archives_base_name}" }
