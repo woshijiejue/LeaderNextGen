@@ -3,9 +3,11 @@ package cn.injection;
 import cn.leader.event.impl.JumpEvent;
 import cn.leader.event.impl.MoveMathEvent;
 import cn.leader.event.impl.RotationEvent;
+import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.visual.Animation;
 import cn.leader.util.IMinecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -17,6 +19,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(LivingEntity.class)
 public abstract class MixinLivingEntity implements IMinecraft {
+
+    @Inject(method = "handleDamageEvent", at = @At("TAIL"))
+    private void leader$onDamage(DamageSource source, CallbackInfo ci) {
+        if ((Object) this != mc.player) return;
+        KillAura aura = instance.getModuleManager().getModule(KillAura.class);
+        if (aura != null) aura.onLocalDamage(source);
+    }
 
     @Inject(method = "travel", at = @At("HEAD"), cancellable = true)
     private void travel(Vec3 movementInput, CallbackInfo ci) {

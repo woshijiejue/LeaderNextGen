@@ -46,6 +46,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.item.component.UseEffects;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -57,14 +58,18 @@ import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class KillAura extends Module {
     private static final long ATTACK_EPSILON = 15L;
     private static final int PREDICT_BLOCK_TICKS = 3;
     private static final int BLOCK_GAP_TICKS = 2;
+    private static final double MARK_RANGE = 20.0D;
 
     private final NumberValue range = new NumberValue("Range", 3.0F, 1.0F, 6.0F, 0.1F);
     private final NumberValue rotationRange = new NumberValue("Rotation Range", 4.5F, 1.0F, 8.0F, 0.1F);
@@ -100,6 +105,7 @@ public class KillAura extends Module {
     private final BoolValue sprintWhileUsing = new BoolValue("Sprint While Using Items", true);
     private final BoolValue requireRightClick = new BoolValue("Require Right Click", false, this::autoBlockMode);
     private final BoolValue prioritizeBlocking = new BoolValue("Block Before First Hit", true, this::autoBlockMode);
+    private final BoolValue waitForHit = new BoolValue("Wait For Hit", false, this::autoBlockMode);
     private final BoolValue predictIncomingHit = new BoolValue("Predict Incoming Hit", false, this::autoBlockMode);
     private final NumberValue blockRange = new NumberValue("Block Range", 4.0F, 0.0F, 6.0F, 0.1F,
             this::autoBlockMode);
@@ -130,6 +136,8 @@ public class KillAura extends Module {
     private int blockUntil;
     private int nextBlockTick;
     private Player predictedAttacker;
+    // Entity identity prevents a respawn or a recycled network ID from inheriting a mark.
+    private final Set<LivingEntity> markedAttackers = Collections.newSetFromMap(new IdentityHashMap<>());
     private final java.util.Map<Integer, Integer> lastPlayerSwingTicks = new java.util.HashMap<>();
 
     public KillAura() {
@@ -160,6 +168,11 @@ public class KillAura extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
+        if (!autoBlockMode() || !waitForHit.getValue() || mc.player == null || mc.level == null || !mc.player.isAlive()) {
+            markedAttackers.clear();
+        } else {
+            markedAttackers.removeIf(attacker -> !keepMark(attacker));
+        }
         this.combatPrepared = false;
         this.resumeBlockSprint = false;
         this.recoveringAtCombat = false;
@@ -271,11 +284,15 @@ public class KillAura extends Module {
         if (mc.gameMode == null || mc.gui.screen() != null || mc.player.isPassenger()
                 || mc.gameMode.isDestroying() || scaffoldBusy() || getModule(Blink.class).isEnabled()
                 || !eligibleToBlock()) return false;
-        if (!predictIncomingHit.getValue()) return hasBlockTarget();
+        if (!predictIncomingHit.getValue()) return hasBlockTarget(waitForHit.getValue());
         if (!canTakeIncomingDamage()) return false;
-        if (predictedAttacker != null) return mc.player.tickCount < blockUntil
-                && isNearbyThreat(predictedAttacker) && isLookingAtLocalPlayer(predictedAttacker);
-        if (mc.player.tickCount < nextBlockTick) return false;
+        if (waitForHit.getValue()) {
+            if (hasBlockTarget(true)) return true;
+        } else {
+            if (predictedAttacker != null) return mc.player.tickCount < blockUntil
+                    && isNearbyThreat(predictedAttacker) && isLookingAtLocalPlayer(predictedAttacker);
+            if (mc.player.tickCount < nextBlockTick) return false;
+        }
         for (Player other : mc.level.players()) {
             if (other != mc.player && other.swinging && isNewSwing(other.swingTime, lastPlayerSwingTicks.get(other.getId()))
                     && isNearbyThreat(other) && isLookingAtLocalPlayer(other)) return true;
@@ -304,8 +321,9 @@ public class KillAura extends Module {
     public boolean shouldCancelUseInput() {
         if (!ownsFullAutoBlock() || mc.player == null || mc.level == null || mc.gameMode == null
                 || mc.gui.screen() != null || !mc.player.getMainHandItem().is(ItemTags.SWORDS)) return false;
+        // Keep a held activation key from starting vanilla sword use while waiting for the first hit.
         return hasBlockWindow() || guard.moving() || (requireRightClick.getValue() && mc.options.keyUse.isDown()
-                && !scaffoldBusy() && !mc.gameMode.isDestroying() && hasBlockTarget());
+                && !scaffoldBusy() && !mc.gameMode.isDestroying() && hasBlockTarget(false));
     }
 
     public float blockSlowdownMultiplier() {
@@ -331,11 +349,35 @@ public class KillAura extends Module {
                 && (!mc.player.isUsingItem() || guard.retainsInput());
     }
 
+    private boolean guardBlocked() {
+        return getModule(Blink.class).isEnabled() || BlinkUtils.blinking() || mc.player.isSpectator()
+                || mc.player.isPassenger() || scaffoldBusy() || mc.gameMode.isDestroying();
+    }
+
+    private boolean keepMark(LivingEntity attacker) {
+        return attacker != mc.player && attacker.isAlive() && attacker.level() == mc.level
+                && mc.level.getEntity(attacker.getId()) == attacker
+                && mc.player.distanceToSqr(attacker) <= MARK_RANGE * MARK_RANGE;
+    }
+
+    // Called after vanilla sets hurtTime. Try the first use immediately, without running an extra attack.
+    public void onLocalDamage(DamageSource source) {
+        if (!ownsFullAutoBlock() || !waitForHit.getValue() || mc.level == null || !canTakeIncomingDamage()) return;
+        var cause = source.getEntity() != null ? source.getEntity() : source.getDirectEntity();
+        if (!(cause instanceof LivingEntity attacker) || !keepMark(attacker)
+                || (playersOnly.getValue() && !(attacker instanceof Player))
+                || !EntityUtil.isSelected(attacker) || friendly(attacker) || !markedAttackers.add(attacker)) return;
+        if (mc.gameMode == null || mc.getConnection() == null || mc.gui.screen() != null
+                || hasBlockWindow() || guard.moving() || blockWindowUsed || guardBlocked()
+                || !eligibleToBlock() || !inBlockRange(attacker) || !ActionWindow.tryUse()) return;
+        guard.update(() -> null, 0, false, false, false);
+        if (guard.holding()) openedForTarget = true;
+    }
+
     private void updatePrediction() {
         NoSlow noSlow = getModule(NoSlow.class);
         noSlow.yieldForAutoBlock();
-        if (getModule(Blink.class).isEnabled() || BlinkUtils.blinking() || mc.player.isSpectator()
-                || mc.player.isPassenger() || scaffoldBusy() || mc.gameMode.isDestroying()) {
+        if (guardBlocked()) {
             stopPrediction();
             return;
         }
@@ -353,7 +395,7 @@ public class KillAura extends Module {
             return;
         }
 
-        boolean firstBlock = prioritizeBlocking.getValue() && firstHit && !openedForTarget;
+        boolean firstBlock = !openedForTarget && (waitForHit.getValue() || prioritizeBlocking.getValue() && firstHit);
         Velocity extra = pendingExtraAttack();
         Velocity velocity = getModule(Velocity.class);
         boolean sync = velocity.syncGuard();
@@ -407,6 +449,7 @@ public class KillAura extends Module {
     }
 
     private void resetBlockState() {
+        markedAttackers.clear();
         openedForTarget = blockWindowUsed = trackingAttack = attackPacketAccepted = false;
         combatPrepared = resumeBlockSprint = false;
         resetPrediction();
@@ -422,11 +465,17 @@ public class KillAura extends Module {
     private boolean wantsBlock() {
         if (!predictIncomingHit.getValue()) {
             resetPrediction();
-            return hasBlockTarget();
+            return hasBlockTarget(waitForHit.getValue());
         }
         int tick = mc.player.tickCount;
-        Player swing = newIncomingSwing();
-        if (!canTakeIncomingDamage()) return false;
+        boolean canTakeDamage = canTakeIncomingDamage();
+        Player swing = newIncomingSwing(waitForHit.getValue() && canTakeDamage);
+        if (!canTakeDamage) return false;
+        if (waitForHit.getValue()) {
+            predictedAttacker = null;
+            nextBlockTick = 0;
+            return hasBlockTarget(true);
+        }
         if (predictedAttacker != null) {
             if (tick < blockUntil && isNearbyThreat(predictedAttacker) && isLookingAtLocalPlayer(predictedAttacker)) return true;
             predictedAttacker = null;
@@ -438,14 +487,19 @@ public class KillAura extends Module {
         return true;
     }
 
-    private boolean hasBlockTarget() {
+    private boolean inBlockRange(LivingEntity entity) {
+        return mc.player.hasLineOfSight(entity)
+                && AimUtil.distanceToReachBox(mc.player.getEyePosition(), entity.getBoundingBox()) <= blockRange.getValue();
+    }
+
+    private boolean hasBlockTarget(boolean markedOnly) {
+        if (markedOnly && markedAttackers.isEmpty()) return false;
         double maxDistance = this.blockRange.getValue().doubleValue();
         AABB area = mc.player.getBoundingBox().inflate(maxDistance);
         for (LivingEntity entity : mc.level.getEntitiesOfClass(LivingEntity.class, area,
-                entity -> entity != mc.player && EntityUtil.isSelected(entity)
+                entity -> entity != mc.player && (!markedOnly || markedAttackers.contains(entity)) && EntityUtil.isSelected(entity)
                         && (!this.playersOnly.getValue() || entity instanceof Player))) {
-            if (!friendly(entity) && mc.player.hasLineOfSight(entity)
-                    && AimUtil.distanceToReachBox(mc.player.getEyePosition(), entity.getBoundingBox()) <= maxDistance) return true;
+            if (!friendly(entity) && inBlockRange(entity)) return true;
         }
         return false;
     }
@@ -457,7 +511,7 @@ public class KillAura extends Module {
                 && player.hasLineOfSight(mc.player);
     }
 
-    private Player newIncomingSwing() {
+    private Player newIncomingSwing(boolean markAttackers) {
         Player predicted = null;
         java.util.Set<Integer> presentPlayers = new java.util.HashSet<>();
         for (Player player : mc.level.players()) {
@@ -469,6 +523,7 @@ public class KillAura extends Module {
 
             if (isNewSwing(swingTick, previous) && isNearbyThreat(player) && isLookingAtLocalPlayer(player)) {
                 predicted = player;
+                if (markAttackers) markedAttackers.add(player);
             }
         }
         this.lastPlayerSwingTicks.keySet().retainAll(presentPlayers);
