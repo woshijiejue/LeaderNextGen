@@ -1,5 +1,6 @@
 package cn.leader.module.impl.combat;
 
+import cn.injection.accessor.MultiPlayerGameModeAccessor;
 import cn.leader.event.base.annotation.EventPriority;
 import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.MotionEvent;
@@ -19,6 +20,7 @@ import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
 import cn.leader.util.network.ActionWindow;
+import cn.leader.util.player.AimUtil;
 import cn.leader.util.player.ItemUtils;
 import cn.leader.util.player.RotationUtil;
 import net.minecraft.client.player.LocalPlayer;
@@ -62,6 +64,8 @@ public final class AutoProjectiles extends Module {
     private final BoolValue latencyCompensation = new BoolValue("Latency Compensation", true, prediction::getValue);
     private final NumberValue maxLatency = new NumberValue("Max Latency Ms", 1000F, 0F, 1500F, 50F,
             () -> prediction.getValue() && latencyCompensation.getValue());
+    private final NumberValue pingOverride = new NumberValue("Ping Override Ms", 0F, 0F, 1500F, 10F,
+            () -> prediction.getValue() && latencyCompensation.getValue());
     private final BoolValue accurate = new BoolValue("Accuracy Check", true, prediction::getValue);
     private final BoolValue legacy = new BoolValue("Via 1.8.9", true);
     private final NumberValue predictionFactor = new NumberValue("Prediction Factor", 1F, 0F, 3F, 0.1F, prediction::getValue);
@@ -70,45 +74,51 @@ public final class AutoProjectiles extends Module {
             "Silent", "Strict", "None");
     private final BoolValue smartDelay = new BoolValue("Smart Delay", false);
     private final NumberValue throwDelay = new NumberValue("Throw Delay Ticks", 3F, 1F, 20F, 1F, () -> !smartDelay.getValue());
-    private final BoolValue rod = new BoolValue("Rod", false);
+    private final BoolValue rod = new BoolValue("Rod", true);
+    private final BoolValue rodCombo = new BoolValue("Rod Combo", true, () -> rod.getValue() && legacy.getValue());
+    private final NumberValue rodMinRange = new NumberValue("Rod Min Range", 3.5F, 3F, 8F, 0.1F, this::comboEnabled);
 
     private Cast pending;
     private RodCast castRod;
     private Player tracked;
+    private Player meleeTarget;
+    private int followUpUntil;
     private final ProjectileIntercept.Track track = new ProjectileIntercept.Track();
     private final ProjectilePrediction.Latency latency = new ProjectilePrediction.Latency();
     private int nextThrowTick;
+    private int nextRodTick;
     private LocalPlayer sampledShooter;
     private Vec3 lastShooterPosition = Vec3.ZERO;
     private int lastShooterTick;
 
     private record Launch(Vec3 origin, Vec3 inherited) {}
 
-    private record Cast(Player target, int slot, boolean rod, ProjectileIntercept.Aim aim, boolean rotate) {}
+    private record Cast(Player target, int slot, boolean rod, ProjectileIntercept.Aim shot,
+                        ProjectileIntercept.Aim look, boolean rotate) {}
 
     private static final class RodCast {
         final LocalPlayer player;
         final Player target;
         final int slot, previousSlot;
         final Vec3 forward;
-        final FishingHook previousHook;
+        final boolean swapBack;
         final int expires;
         final int started;
         final double flightTicks, roundTripTicks, jitterTicks;
         FishingHook hook;
         int missedFor;
-        boolean reelRequested, reelSent;
+        boolean reelRequested;
 
-        RodCast(LocalPlayer player, Cast cast, int previousSlot, float yaw, FishingHook previousHook,
+        RodCast(LocalPlayer player, Cast cast, int previousSlot, boolean swapBack,
                 double roundTripTicks, double jitterTicks) {
             this.player = player;
             target = cast.target();
             slot = cast.slot();
             this.previousSlot = previousSlot;
-            forward = Vec3.directionFromRotation(0F, yaw);
-            this.previousHook = previousHook;
+            forward = Vec3.directionFromRotation(0F, cast.shot().yaw());
+            this.swapBack = swapBack;
             started = player.tickCount;
-            flightTicks = cast.aim().ticks();
+            flightTicks = cast.shot().ticks();
             this.roundTripTicks = roundTripTicks;
             this.jitterTicks = jitterTicks;
             // Only a watchdog for missing entity updates, not a flight timer.
@@ -124,6 +134,42 @@ public final class AutoProjectiles extends Module {
     public AutoProjectiles() {
         super("AutoProjectiles", Category.Combat);
         setDescription("Throw eggs, snowballs or a fishing hook at a predicted position");
+    }
+
+    // Restore a borrowed weapon before KillAura evaluates its weapon and range.
+    @EventTarget
+    @EventPriority(5)
+    public void onRodReturn(UpdateEvent event) {
+        RodCast active = castRod;
+        LocalPlayer player = mc.player;
+        if (active == null || player == null || event.isCancelled() || Velocity.ownsActions()) return;
+        if (!active.ownsSlot(player) || !rod.getValue()) {
+            finishRod();
+            return;
+        }
+        FishingHook hook = player.fishing;
+        if (active.hook != null && (hook == null || hook.isRemoved())) {
+            nextRodTick = player.tickCount + 1;
+            finishRod();
+            return;
+        }
+        if (!active.swapBack) return;
+        int elapsed = player.tickCount - active.started;
+        boolean hooked = hook != null && hook.getPlayerOwner() == player && hook.getHookedIn() != null;
+        // If the gap closed earlier than predicted, give the sword back on
+        // the first melee tick even if that means abandoning this cast.
+        boolean melee = active.target.isAlive() && active.target.level() == mc.level
+                && inMeleeReach(player, active.target);
+        if (!hooked && !melee && elapsed < ProjectilePrediction.swapTicks(active.flightTicks, active.jitterTicks)) return;
+        // A delayed spawn can still arrive after switching away. Do not mistake
+        // that old bobber for the next cast, or toggle the rod before it arrives.
+        nextRodTick = player.tickCount + 1;
+        if (hook == null) {
+            int expectedSpawn = active.started + (int) Math.ceil(active.roundTripTicks + active.jitterTicks);
+            nextRodTick = Math.max(nextRodTick, expectedSpawn + 1);
+        }
+        finishRod();
+        if (mc.gameMode != null) ((MultiPlayerGameModeAccessor) mc.gameMode).callSyncSelectedSlot();
     }
 
     @EventTarget
@@ -148,35 +194,36 @@ public final class AutoProjectiles extends Module {
         Vec3 movement = sampleShooterMovement(player);
         sampleLatency(player);
         Inventory inventory = player.getInventory();
-        // Some servers remove the hook on impact without a client reel.
-        if (castRod != null && castRod.hook != null && player.fishing == null) castRod.reelSent = true;
         int slot = projectileSlot(player, inventory);
-        if (slot < 0) {
+        if (slot < 0 && (!rod.getValue() || player.fishing == null && player.tickCount >= nextRodTick)) {
             stopTracking();
             return;
         }
 
-        Player target = pickTarget();
+        boolean combo = comboEnabled() && (castRod != null || slot < 0 || inventory.getItem(slot).is(Items.FISHING_ROD));
+        Player target = pickTarget(combo);
         if (target == null) {
-            // Keep observing a visible opponent briefly crossing the range or FOV
-            // boundary. Never aim at or throw at an ineligible player.
-            if (tracked != null && tracked.isAlive() && !tracked.isRemoved() && tracked.level() == mc.level
-                    && player.distanceTo(tracked) <= maxRange.getValue() + 2F && player.hasLineOfSight(tracked)) {
-                track(tracked, player.tickCount);
+            // Collect a speed estimate on approach, without aiming or using an
+            // item until all configured range, FOV and target checks pass.
+            Player nearby = prediction.getValue() ? observationTarget(player) : null;
+            if (nearby != null) {
+                track(nearby, player.tickCount);
                 rotations.clearRequest(this);
-                return;
-            }
-            stopTracking();
+            } else stopTracking();
             return;
         }
         boolean acquiring = tracked != target;
         track(target, player.tickCount);
+        if (slot < 0 || castRod != null || combo && keepWeapon(player, target, movement)) {
+            rotations.clearRequest(this);
+            return;
+        }
         ItemStack stack = inventory.getItem(slot);
         boolean castingRod = stack.is(Items.FISHING_ROD);
         boolean rotate = useRotations.getValue();
         boolean sampling = acquiring && prediction.getValue() && predictionFactor.getValue() > 0F
                 && track.position().subtract(target.position()).horizontalDistanceSqr() > 0.01D;
-        boolean ready = !sampling && (castRod == null || castRod.reelSent) && (castingRod || player.tickCount >= nextThrowTick)
+        boolean ready = !sampling && (castingRod || player.tickCount >= nextThrowTick)
                 && usableProjectile(player, stack) && !ActionWindow.attackedThisWindow()
                 && !ActionWindow.releasedThisWindow();
         if (!rotate) {
@@ -188,23 +235,26 @@ public final class AutoProjectiles extends Module {
                 castingRod ? Vec3.ZERO : movement.multiply(1D, player.onGround() ? 0D : 1D, 1D).scale(THROW_DRAG));
         boolean precise = prediction.getValue() && predictionFactor.getValue() > 0F && accurate.getValue();
         // One round trip spans reception of the target position and arrival of the throw.
-        double lead = compensatedTicks() + track.age() + (legacy.getValue() ? 0.65D : 0D);
+        double rtt = compensatedTicks();
+        double lead = ProjectilePrediction.leadTicks(rtt, track.age(), legacy.getValue());
         var offsets = predictOffsets(target, prediction.getValue() ? predictionFactor.getValue() : 0D);
         var aim = findAim(player, target, castingRod, launch, offsets, lead);
         if (precise && aim != null && (!track.predictable(launch.origin(), (aim.ticks() + lead) * predictionFactor.getValue())
                 || !track.confident((aim.ticks() + lead) * predictionFactor.getValue(),
-                latencyCompensation.getValue() ? latency.jitterTicks() : 0D, target.getBbWidth() * 0.5D)
+                rtt > 0D ? latency.jitterTicks() : 0D, target.getBbWidth() * 0.5D)
                 || target.isInWater() || target.isInLava() || target.isFallFlying() || target.isPassenger()
                 || target.onClimbable() || target.hasEffect(MobEffects.LEVITATION))) {
             ready = false;
         }
         // Legacy zero-damage impacts during hurt resistance do not interrupt a combo.
-        if (smartDelay.getValue() && legacy.getValue() && aim != null
-                && target.hurtTime > aim.ticks() + latency.roundTripTicks(maxLatency.getValue()) * 0.5D + 1D) ready = false;
+        if ((smartDelay.getValue() || combo) && legacy.getValue() && aim != null
+                && target.hurtTime > aim.ticks() + rtt + 1D) ready = false;
         // Prepare the look for the next tick without replacing this tick's flight estimate.
-        boolean prime = legacy.getValue() && rotate && precise;
+        boolean prime = legacy.getValue() && rotate && prediction.getValue() && predictionFactor.getValue() > 0F
+                && (movement.lengthSqr() > 1.0E-6D || !track.stationary());
         var look = prime ? findAim(player, target, castingRod,
                 legacyLaunch(player.getEyePosition().add(movement)), offsets, lead + 1D) : aim;
+        if (look == null) look = aim;
         if (rotate) {
             // Refresh before keyboard input even on cooldown. A blocked arc permits tracking only.
             float[] angles = look == null ? RotationUtil.getRotations(target.getBoundingBox().getCenter())
@@ -212,8 +262,8 @@ public final class AutoProjectiles extends Module {
             rotations.request(this, angles, 180F, correction(), SmoothMode.LINEAR, ready && aim != null ? Priority.PROJECTILE : Priority.LOW);
         }
         if (!ready || aim == null || look == null || (!rotate && !aligned(player.getYRot(), player.getXRot(), aim, 2F))) return;
-        if (legacy.getValue() && !canLaunch(player, castingRod, launch, aim, precise)) return;
-        pending = new Cast(target, slot, castingRod, look, rotate);
+        var shot = legacy.getValue() ? legacyShot(player, target, castingRod, launch, aim, precise, offsets, lead) : aim;
+        if (shot != null) pending = new Cast(target, slot, castingRod, shot, look, rotate);
     }
 
     private void stopTracking() {
@@ -257,18 +307,14 @@ public final class AutoProjectiles extends Module {
             pauseForScaffold();
             return;
         }
-        if (castRod != null && !castRod.reelSent) {
+        if (castRod != null) {
             updateRod(player, event.getYaw(), event.getPitch());
             return;
         }
-        if (castRod != null && (cast == null || !castRod.ownsSlot(player))) {
-            finishRod();
-            return;
-        }
-        if (cast == null || !canUse(player) || !eligible(cast.target())) return;
+        if (cast == null || !canUse(player) || !canThrowAt(cast)) return;
         var rotations = instance.getRotationManager();
         if (cast.rotate() ? !rotations.isActiveFor(this) : rotations.isActive()) return;
-        if (!aligned(event.getYaw(), event.getPitch(), cast.aim(), cast.rotate() ? 0.6F : 2F)) return;
+        if (!aligned(event.getYaw(), event.getPitch(), cast.look(), cast.rotate() ? 0.6F : 2F)) return;
         if (ActionWindow.attackedThisWindow() || ActionWindow.releasedThisWindow()) return;
         if (!ActionWindow.tryUse()) return;
         throwCast(event, cast);
@@ -276,7 +322,8 @@ public final class AutoProjectiles extends Module {
 
     // The legacy use packet carries no angles. Check where the last movement
     // rotation actually lands, measured in blocks rather than a fixed angle.
-    private boolean canLaunch(LocalPlayer player, boolean rod, Launch launch, ProjectileIntercept.Aim aim, boolean precise) {
+    private ProjectileIntercept.Aim legacyShot(LocalPlayer player, Player target, boolean rod, Launch launch,
+                                                ProjectileIntercept.Aim aim, boolean precise, Vec3[] offsets, double lead) {
         float[] sent = instance.getRotationManager().getServerRotation();
         var flight = rod ? LEGACY_HOOK : LEGACY_THROWN;
         Vec3 forward = Vec3.directionFromRotation(0F, sent[0]);
@@ -285,27 +332,31 @@ public final class AutoProjectiles extends Module {
         Vec3 expected = flight.position(aim.start(), aim.launch(), aim.ticks());
         Vec3 miss = flight.position(start, velocity, aim.ticks()).subtract(expected);
         double tolerance = precise ? 0.28D : 0.52D;
-        return miss.horizontalDistanceSqr() <= tolerance * tolerance && Math.abs(miss.y) < 0.65D
-                && clearPath(player, flight, new ProjectileIntercept.Aim(sent[0], sent[1], aim.ticks(), start, velocity));
+        if (miss.horizontalDistanceSqr() > tolerance * tolerance || Math.abs(miss.y) >= 0.65D) return null;
+        var shot = new ProjectileIntercept.Aim(sent[0], sent[1], aim.ticks(), start, velocity);
+        double factor = prediction.getValue() ? predictionFactor.getValue() : 0D;
+        return clearPath(player, flight, shot) && clearEntities(player, target, flight, shot, offsets, lead, factor)
+                ? shot : null;
     }
 
     private void throwCast(MotionEvent event, Cast cast) {
         LocalPlayer player = mc.player;
-        if (player == null || mc.level == null || event.isCancelled() || !canUse(player) || !eligible(cast.target())
-                || !aligned(event.getYaw(), event.getPitch(), cast.aim(), cast.rotate() ? 0.6F : 2F)) return;
+        if (player == null || mc.level == null || event.isCancelled() || !canUse(player) || !canThrowAt(cast)
+                || !aligned(event.getYaw(), event.getPitch(), cast.look(), cast.rotate() ? 0.6F : 2F)) return;
         Inventory inventory = player.getInventory();
         ItemStack stack = inventory.getItem(cast.slot());
         if (!usableProjectile(player, stack) || stack.is(Items.FISHING_ROD) != cast.rod()) return;
-        int previous = castRod == null ? inventory.getSelectedSlot() : castRod.previousSlot;
-        FishingHook previousHook = player.fishing;
+        int previous = inventory.getSelectedSlot();
+        boolean swapBack = comboEnabled() && previous != cast.slot()
+                && !inventory.getItem(previous).is(Items.FISHING_ROD);
         inventory.setSelectedSlot(cast.slot());
         try {
             if (!useItem(player, event.getYaw(), event.getPitch())) return;
             if (cast.rod()) {
-                castRod = new RodCast(player, cast, previous, event.getYaw(), previousHook,
-                        latency.roundTripTicks(1500D), latency.jitterTicks());
+                castRod = new RodCast(player, cast, previous, swapBack,
+                        networkTicks(), latency.jitterTicks());
             } else {
-                int delay = smartDelay.getValue() ? Math.clamp((int) Math.ceil(cast.aim().ticks() * 0.45D), 1, 12)
+                int delay = smartDelay.getValue() ? Math.clamp((int) Math.ceil(cast.shot().ticks() * 0.45D), 1, 12)
                         : throwDelay.getValue().intValue();
                 nextThrowTick = player.tickCount + delay;
             }
@@ -322,9 +373,7 @@ public final class AutoProjectiles extends Module {
         }
 
         var hook = player.fishing;
-        // The new cast may already be sent while the old hook is still rendered.
-        // Never adopt or reel the old entity a second time.
-        if (hook == null || hook.isRemoved() || hook == active.previousHook) {
+        if (hook == null || hook.isRemoved()) {
             if (player.tickCount >= active.expires) finishRod();
             return;
         }
@@ -333,6 +382,7 @@ public final class AutoProjectiles extends Module {
             return;
         }
         active.hook = hook;
+        if (active.swapBack) return;
         // Keep the original cast target even if the target selector changed.
         Vec3 targetPosition = active.target.isInterpolating() ? active.target.getInterpolation().position() : active.target.position();
         AABB targetBox = active.target.getBoundingBox().move(targetPosition.subtract(active.target.position()));
@@ -346,7 +396,7 @@ public final class AutoProjectiles extends Module {
         if (!active.reelRequested || player.getCooldowns().isOnCooldown(player.getMainHandItem())) return;
         if (ActionWindow.attackedThisWindow() || ActionWindow.releasedThisWindow()) return;
         if (!ActionWindow.tryUse()) return;
-        if (useItem(player, yaw, pitch)) active.reelSent = true;
+        if (useItem(player, yaw, pitch)) finishRod();
     }
 
     private void finishRod() {
@@ -395,6 +445,14 @@ public final class AutoProjectiles extends Module {
         ItemStack held = inventory.getItem(selected);
         if (usableProjectile(player, held)) return selected;
         int cooling = isProjectile(player, held) ? selected : -1;
+        // When borrowing from a weapon, leave the gap between casts free for
+        // melee. Do not fill it with snowballs while the old bobber despawns.
+        if (comboEnabled()) {
+            for (int slot = 0; slot < Inventory.getSelectionSize(); slot++) {
+                ItemStack stack = inventory.getItem(slot);
+                if (stack.is(Items.FISHING_ROD)) return isProjectile(player, stack) ? slot : -1;
+            }
+        }
         for (int slot = 0; slot < Inventory.getSelectionSize(); slot++) {
             if (slot == selected) continue;
             ItemStack stack = inventory.getItem(slot);
@@ -412,13 +470,56 @@ public final class AutoProjectiles extends Module {
     private boolean isProjectile(LocalPlayer player, ItemStack stack) {
         return stack.is(Items.SNOWBALL) || stack.is(Items.EGG)
                 || rod.getValue() && stack.is(Items.FISHING_ROD)
-                && (player.fishing == null || castRod != null && castRod.reelSent && player.fishing == castRod.hook);
+                && player.fishing == null && player.tickCount >= nextRodTick;
     }
 
-    private Player pickTarget() {
+    private boolean comboEnabled() {
+        return rod.getValue() && legacy.getValue() && rodCombo.getValue();
+    }
+
+    private static boolean inMeleeReach(LocalPlayer player, Player target) {
+        return AimUtil.distanceToReachBox(player.getEyePosition(), target.getBoundingBox())
+                <= player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE);
+    }
+
+    private boolean keepWeapon(LocalPlayer player, Player target, Vec3 movement) {
+        KillAura aura = getModule(KillAura.class);
+        if (aura.isEnabled() && aura.getTarget() != null) return true;
+        if (player.distanceTo(target) < rodMinRange.getValue() || inMeleeReach(player, target)) return true;
+        // Predict the local melee window, not the delayed projectile impact.
+        // A closing sprint can cross the last block before a hook could arrive.
+        Vec3 relative = track.velocity().subtract(movement).multiply(1D, 0D, 1D);
+        return ProjectilePrediction.closingToMelee(player.getEyePosition(), target.getBoundingBox(), relative,
+                player.getAttributeValue(Attributes.ENTITY_INTERACTION_RANGE));
+    }
+
+    private boolean canThrowAt(Cast cast) {
+        boolean combo = cast.rod() && comboEnabled();
+        return eligible(cast.target(), combo ? rodMinRange.getValue() : minRange.getValue())
+                && (!combo || !inMeleeReach(mc.player, cast.target()));
+    }
+
+    private Player pickTarget(boolean combo) {
+        // Keep sampling the same opponent inside the rod minimum. They become
+        // eligible for a follow-up as soon as knockback opens the gap again.
+        float minimum = combo ? 0F : minRange.getValue();
+        KillAura aura = getModule(KillAura.class);
+        if (combo && aura.isEnabled()) {
+            if (aura.getTarget() instanceof Player opponent && eligible(opponent, 0F)) {
+                meleeTarget = opponent;
+                followUpUntil = mc.player.tickCount + 10;
+                return opponent;
+            }
+            // Aura drops its target just outside sword reach, precisely when
+            // a follow-up rod becomes useful. Never switch to an unrelated player
+            // during this short handoff if the original opponent is still valid.
+            if (meleeTarget != null && mc.player.tickCount <= followUpUntil && eligible(meleeTarget, 0F)) {
+                return meleeTarget;
+            }
+        }
+        meleeTarget = null;
         if (targetMode.is("KillAura")) {
-            KillAura aura = getModule(KillAura.class);
-            if (aura.isEnabled() && aura.getTarget() instanceof Player player && eligible(player)) return player;
+            if (aura.isEnabled() && aura.getTarget() instanceof Player player && eligible(player, minimum)) return player;
             if (!auraFallback.getValue()) return null;
         }
         Comparator<Player> byDistance = Comparator.comparingDouble(mc.player::distanceToSqr);
@@ -427,22 +528,34 @@ public final class AutoProjectiles extends Module {
             case "FOV" -> Comparator.comparingDouble((Player player) -> yawDifference(player)).thenComparing(byDistance);
             default -> byDistance;
         };
-        Player best = mc.level.players().stream().filter(this::eligible).min(order).orElse(null);
+        Player best = mc.level.players().stream().filter(player -> eligible(player, minimum)).min(order).orElse(null);
         // Small distance changes between two opponents should not constantly erase history.
-        if (best != null && tracked != null && eligible(tracked) && targetMode.is("Nearest")
+        if (best != null && tracked != null && eligible(tracked, minimum) && targetMode.is("Nearest")
                 && mc.player.distanceTo(tracked) <= mc.player.distanceTo(best) + 0.75F) return tracked;
         return best;
     }
 
-    private boolean eligible(Player player) {
-        if (player == mc.player || player.isRemoved() || !player.isAlive() || player.isSpectator() || player.level() != mc.level
-                || player.isInvisibleTo(mc.player) || (teams.getValue() && mc.player.isAlliedTo(player))) return false;
+    private Player observationTarget(LocalPlayer player) {
+        double limit = maxRange.getValue() + 3.5D;
+        if (tracked != null && player.distanceToSqr(tracked) <= limit * limit
+                && validOpponent(tracked) && player.hasLineOfSight(tracked)) return tracked;
+        return mc.level.players().stream().filter(other -> player.distanceToSqr(other) <= limit * limit
+                && yawDifference(other) <= fov.getValue() * .5F && validOpponent(other) && player.hasLineOfSight(other))
+                .min(Comparator.comparingDouble(player::distanceToSqr)).orElse(null);
+    }
+
+    private boolean validOpponent(Player player) {
+        return player != mc.player && !player.isRemoved() && player.isAlive() && !player.isSpectator()
+                && player.level() == mc.level && !player.isInvisibleTo(mc.player)
+                && (!teams.getValue() || !mc.player.isAlliedTo(player))
+                && (!botCheck.getValue() || !getModule(AntiBot.class).isBot(player));
+    }
+
+    private boolean eligible(Player player, float min) {
         double distance = mc.player.distanceToSqr(player);
-        float min = minRange.getValue();
         float max = maxRange.getValue();
         return distance >= min * min && distance <= max * max && yawDifference(player) <= fov.getValue() * 0.5F
-                && (!botCheck.getValue() || !getModule(AntiBot.class).isBot(player))
-                && mc.player.hasLineOfSight(player);
+                && validOpponent(player) && mc.player.hasLineOfSight(player);
     }
 
     private float yawDifference(Player player) {
@@ -465,6 +578,11 @@ public final class AutoProjectiles extends Module {
 
     private void track(Player target, int tick) {
         Vec3 latest = target.isInterpolating() ? target.getInterpolation().position() : target.position();
+        Backtrack backtrack = getModule(Backtrack.class);
+        if (backtrack.getTarget() == target) {
+            AABB serverBox = backtrack.serverBox();
+            if (serverBox != null) latest = serverBox.getBottomCenter();
+        }
         Vec3 visibleStep = target.position().subtract(target.getPosition(0F));
         track.sample(latest, visibleStep, tick, tracked != target);
         tracked = target;
@@ -518,7 +636,7 @@ public final class AutoProjectiles extends Module {
         // upward speed using observed height; do not extrapolate another full jump.
         double gravity = target.isNoGravity() ? 0D : target.getAttributeValue(Attributes.GRAVITY);
         if (velocity.y <= 0D && target.hasEffect(MobEffects.SLOW_FALLING)) gravity = Math.min(gravity, 0.01D);
-        double vertical = (velocity.y - gravity) * 0.98D;
+        double vertical = ProjectilePrediction.nextVertical(velocity.y, track.verticalSpan(), gravity, 0.98D);
         double jump = target.getAttributeValue(Attributes.JUMP_STRENGTH) + target.getJumpBoostPower();
         double apex = 0D;
         for (double speed = jump; speed > 0D && apex < 20D; speed = (speed - Math.max(.001D, gravity)) * .98D) apex += speed;
@@ -568,8 +686,14 @@ public final class AutoProjectiles extends Module {
         if (entry != null) latency.sample(entry.getLatency(), player.tickCount);
     }
 
+    private double networkTicks() {
+        return prediction.getValue() && latencyCompensation.getValue() && pingOverride.getValue() > 0F
+                ? pingOverride.getValue() / 50D : latency.roundTripTicks(1500D);
+    }
+
     private double compensatedTicks() {
-        return prediction.getValue() && latencyCompensation.getValue() ? latency.roundTripTicks(maxLatency.getValue()) : 0D;
+        return prediction.getValue() && latencyCompensation.getValue()
+                ? Math.min(networkTicks(), maxLatency.getValue() / 50D) : 0D;
     }
 
     private static boolean aligned(float yaw, float pitch, ProjectileIntercept.Aim aim, float tolerance) {
@@ -592,7 +716,8 @@ public final class AutoProjectiles extends Module {
         pending = null;
         stopTracking();
         sampledShooter = null;
-        nextThrowTick = 0;
+        meleeTarget = null;
+        nextThrowTick = nextRodTick = 0;
         latency.reset();
     }
 }

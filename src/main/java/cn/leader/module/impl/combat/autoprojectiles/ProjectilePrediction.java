@@ -16,24 +16,60 @@ public final class ProjectilePrediction {
         private double rtt = -1D;
         private double jitter;
         private int sampledAt = Integer.MIN_VALUE;
+        private int lastReading = -1;
 
         public void sample(int milliseconds, int tick) {
-            if (milliseconds < 0 || sampledAt != Integer.MIN_VALUE && tick >= sampledAt && tick - sampledAt < 20) return;
+            if (milliseconds < 0) return;
+            // The tab list is cached. React to a new reading immediately, but don't
+            // count every frame of the same reading as a new network observation.
+            if (milliseconds == lastReading && tick >= sampledAt && tick - sampledAt < 20) return;
             double next = Math.clamp(milliseconds, 0, 2000);
-            if (rtt < 0D || tick < sampledAt) {
+            if (rtt < 0D || tick < sampledAt || rtt == 0D && next > 0D) {
                 rtt = next;
                 jitter = 0D;
             } else {
-                jitter = jitter * 0.75D + Math.abs(next - rtt) * 0.25D;
-                // Follow congestion quickly, and avoid oscillating aim as it clears.
-                rtt += (next - rtt) * (next > rtt ? 0.75D : 0.25D);
+                double change = Math.abs(next - lastReading);
+                jitter = jitter * 0.65D + Math.min(200D, change) * 0.2D;
+                rtt += (next - rtt) * (Math.abs(next - rtt) >= 75D ? 0.85D : 0.5D);
             }
+            lastReading = milliseconds;
             sampledAt = tick;
         }
 
         public double roundTripTicks(double limitMs) { return Math.min(Math.max(0D, rtt), limitMs) / 50D; }
         public double jitterTicks() { return jitter / 50D; }
-        public void reset() { rtt = -1D; jitter = 0D; sampledAt = Integer.MIN_VALUE; }
+        public void reset() { rtt = -1D; jitter = 0D; sampledAt = Integer.MIN_VALUE; lastReading = -1; }
+    }
+
+    // The server already knows the opponent's reported position. Only our
+    // downlink plus uplink separates that snapshot from processing our use.
+    public static double leadTicks(double rtt, int sampleAge, boolean legacy) {
+        return rtt + sampleAge + (legacy ? 0.65D : 0D);
+    }
+
+    public static boolean closingToMelee(Vec3 eye, AABB target, Vec3 relativeStep, double reach) {
+        double now = target.distanceToSqr(eye);
+        // Project only two input steps. Looking further ahead tends to reject
+        // good opening casts every time two players sprint at each other.
+        double soon = target.move(relativeStep.scale(2D)).distanceToSqr(eye);
+        return soon < now && soon <= reach * reach;
+    }
+
+    // Both the cast and the subsequent slot change travel over the same uplink.
+    // Reserve a server step for impact and a bounded allowance for jitter.
+    public static int swapTicks(double flightTicks, double jitterTicks) {
+        return (int) Math.ceil(flightTicks + Math.min(2D, jitterTicks * 0.5D)) + 1;
+    }
+
+    // Recover the step after a batch of airborne displacements. Each step is
+    // v[n+1] = (v[n] - gravity) * drag, while the packet reports their sum.
+    public static double nextVertical(double average, int span, double gravity, double drag) {
+        if (span <= 1) return (average - gravity) * drag;
+        if (drag == 1D) return average - gravity * (span + 1D) * .5D;
+        double power = Math.pow(drag, span);
+        double distance = (1D - power) / (1D - drag);
+        double terminal = gravity * drag / (1D - drag);
+        return (average + terminal) * span * power / distance - terminal;
     }
 
     public static Vec3[] offsets(AABB initial, Vec3 observed, boolean grounded, double gravity,
@@ -88,8 +124,8 @@ public final class ProjectilePrediction {
                              int missedFor, boolean confirmed, boolean invalid, boolean expired) {
         if (confirmed || invalid || expired) return true;
         // Await the server's impact metadata. Local hook simulation can run ahead of it.
-        int acknowledgement = (int) Math.ceil(flightTicks + roundTripTicks + Math.min(4D, jitterTicks) + 2D);
-        return elapsed >= acknowledgement && missedFor >= 2;
+        int acknowledgement = (int) Math.ceil(flightTicks + roundTripTicks + Math.min(3D, jitterTicks));
+        return elapsed >= acknowledgement + 3 || elapsed >= acknowledgement && missedFor >= 2;
     }
 
     private ProjectilePrediction() {}

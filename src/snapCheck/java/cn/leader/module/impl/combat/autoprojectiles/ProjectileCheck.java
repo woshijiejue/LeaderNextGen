@@ -16,6 +16,8 @@ public final class ProjectileCheck {
         checkFlightRecurrence();
         checkRodTiming();
         checkHighLatencyTrack();
+        checkSampledIntercepts();
+        checkChangesOfPace();
         var track = new ProjectileIntercept.Track();
         for (int tick = 0; tick < 14; tick++) {
             double x = ((tick / 2) * 2 - 12) * 0.25;
@@ -50,12 +52,17 @@ public final class ProjectileCheck {
         latency.sample(400, 0);
         check(latency.roundTripTicks(1000) == 8D, "400ms is eight RTT ticks, not sixteen");
         latency.sample(800, 1);
-        check(latency.roundTripTicks(1000) == 8D, "one ping observation per second");
-        latency.sample(800, 20);
-        check(latency.roundTripTicks(1000) == 14D && latency.jitterTicks() == 2D, "fast congestion and jitter estimate");
+        check(latency.roundTripTicks(1000) == 14.8D, "new reading applies without a one-second wait");
+        latency.sample(800, 2);
+        check(latency.roundTripTicks(1000) == 14.8D && latency.jitterTicks() == .8D, "cached ping is not new evidence");
         check(latency.roundTripTicks(500) == 10D, "configured RTT cap");
-        latency.sample(100, 40);
-        check(latency.roundTripTicks(1000) == 11D, "slow recovery avoids aim oscillation");
+        latency.sample(100, 3);
+        check(latency.roundTripTicks(1000) < 4D, "recovery stops leading by the previous spike");
+        latency.sample(-1, 4);
+        check(latency.roundTripTicks(1000) > 0D, "missing player info does not wipe estimate");
+        latency.sample(0, 0);
+        latency.sample(350, 5);
+        check(latency.roundTripTicks(1000) == 7D, "first valid ping after joining");
         latency.reset();
         check(latency.roundTripTicks(1000) == 0D && latency.jitterTicks() == 0D, "session reset");
     }
@@ -68,6 +75,15 @@ public final class ProjectileCheck {
         var wall = ProjectilePrediction.offsets(body, new Vec3(.28, 0, 0), true, .08, .98, 0,
                 (box, v) -> new Vec3(Math.min(v.x, Math.max(0, 2 - box.maxX)), Math.max(v.y, -box.minY), v.z));
         check(Math.abs(wall[40].x - 1.7) < 1e-8, "body stops at wall rather than predicting through it");
+        for (double initial : new double[]{.42, .13, -.25}) {
+            double v = initial, sum = 0;
+            for (int steps = 1; steps <= 3; steps++) {
+                sum += v;
+                v = (v - .08) * .98;
+                check(Math.abs(ProjectilePrediction.nextVertical(sum / steps, steps, .08, .98) - v) < 1e-8,
+                        "batched airborne vertical speed");
+            }
+        }
         var jump = ProjectilePrediction.offsets(body, new Vec3(.2, .42, 0), false, .08, .98, 0, floor);
         check(jump[5].y > 1 && jump[15].y == 0 && jump[40].y == 0, "jump apex and actual landing");
         var ledge = ProjectilePrediction.offsets(body, new Vec3(.28, 0, 0), true, .08, .98, 0,
@@ -126,9 +142,20 @@ public final class ProjectileCheck {
     }
 
     private static void checkRodTiming() {
+        AABB enemy = new AABB(-.3, 0, 3.7, .3, 1.8, 4.3);
+        check(ProjectilePrediction.closingToMelee(EYE, enemy, new Vec3(0, 0, -.5), 3), "save near melee swing");
+        check(!ProjectilePrediction.closingToMelee(EYE, enemy, new Vec3(0, 0, .3), 3), "rod after knockback");
+        check(!ProjectilePrediction.closingToMelee(EYE, enemy.move(0, 0, 2), new Vec3(0, 0, -.55), 3),
+                "still rod an approaching player outside the melee window");
+        check(!ProjectilePrediction.closingToMelee(EYE, enemy, new Vec3(.28, 0, 0), 3), "strafe is not a rush");
         for (int ping : new int[]{0, 100, 200, 400, 600, 1000}) {
             double rtt = ping / 50D;
-            int deadline = (int) Math.ceil(6.5 + rtt + 2);
+            int deadline = (int) Math.ceil(6.5 + rtt);
+            int swap = ProjectilePrediction.swapTicks(6.5, 0);
+            check(swap == 8 && swap + rtt / 2 > 6.5 + rtt / 2, "weapon return follows impact regardless of RTT");
+            check(ProjectilePrediction.swapTicks(6.5, 20) == 10, "bounded jitter allowance on weapon return");
+            check(ProjectilePrediction.reelReady(deadline + 3, 6.5, rtt, 0, 0, false, false, false),
+                    "a stalled hook cannot hold the rod until the watchdog");
             check(!ProjectilePrediction.reelReady(deadline - 1, 6.5, rtt, 0, 10, false, false, false), "no premature reel RTT=" + ping);
             check(ProjectilePrediction.reelReady(deadline, 6.5, rtt, 0, 2, false, false, false), "reel confirmed miss RTT=" + ping);
             check(!ProjectilePrediction.reelReady(deadline, 6.5, rtt, 0, 1, false, false, false), "one-frame pass not enough");
@@ -152,6 +179,71 @@ public final class ProjectileCheck {
         check(stable.predictable(EYE, 25) && stable.confident(25, 0, .3), "stable strafe remains usable at high latency");
         stable.sample(new Vec3(12, 0, 6), Vec3.ZERO, 40, false);
         check(!stable.confident(25, 0, .3), "long horizon rejects sudden stop or reversal");
+    }
+
+    private static void checkSampledIntercepts() {
+        // The far player has 10 ms RTT. Its uplink has already elapsed in each
+        // observed server position, and also in the actual server collision box.
+        double remoteUplink = 5D / 50D;
+        int trials = 0;
+        double worst = 0;
+        for (boolean rod : new boolean[]{false, true}) for (int ping : new int[]{100, 200, 350, 500, 700}) {
+            var flight = ProjectileIntercept.Flight.legacy(rod);
+            var latency = new ProjectilePrediction.Latency();
+            latency.sample(ping, 0);
+            for (int[] cadence : new int[][]{{1}, {2}, {3}, {1, 3, 2, 1, 2}}) {
+                for (double speed : new double[]{-.28, .12, .28}) {
+                    var track = new ProjectileIntercept.Track();
+                    int next = 0, update = 0;
+                    Vec3 latest = Vec3.ZERO;
+                    for (int tick = 0; tick < 32; tick++) {
+                        if (tick == next) {
+                            double when = tick - 28 - ping / 100D - remoteUplink;
+                            // Legacy relative positions are quantised to 1/32 block.
+                            latest = new Vec3(Math.floor(speed * when * 32) / 32, 0, 6);
+                            next += cadence[update++ % cadence.length];
+                        }
+                        track.sample(latest, Vec3.ZERO, tick, tick == 0);
+                        if (tick < 24 || cadence.length > 1 && track.age() != 0) continue;
+                        double lead = ProjectilePrediction.leadTicks(latency.roundTripTicks(1000), track.age(), true);
+                        AABB body = new AABB(latest.x - .3, 0, 5.7, latest.x + .3, 1.8, 6.3);
+                        var path = ProjectilePrediction.offsets(body, track.velocity(), true, .08, .98, 0,
+                                (box, v) -> new Vec3(v.x, 0, v.z));
+                        Vec3 base = latest.add(0, 1.2, 0);
+                        var aim = ProjectileIntercept.solve(flight, EYE, Vec3.ZERO,
+                                t -> base.add(ProjectilePrediction.at(path, t + lead))).getFirst();
+                        double horizon = aim.ticks() + lead;
+                        check(track.predictable(EYE, horizon) && track.confident(horizon, 0, .3),
+                                "stable samples permit release, speed=" + speed + ", tick=" + tick + ", ping=" + ping);
+                        Vec3 landed = integrate(flight, aim.start(), aim.launch(), aim.ticks());
+                        double impact = tick - 28 + ping / 100D + .65D + aim.ticks() - remoteUplink;
+                        double error = Math.abs(landed.x - speed * impact);
+                        check(error < .25D, "sample-to-impact cross-track error=" + error);
+                        worst = Math.max(error, worst);
+                        trials++;
+                    }
+                }
+            }
+        }
+        System.out.printf("Sampled legacy throws: %d, worst lateral error %.4f blocks%n", trials, worst);
+    }
+
+    private static void checkChangesOfPace() {
+        var track = new ProjectileIntercept.Track();
+        for (int tick = 0; tick <= 10; tick++) track.sample(new Vec3(.28 * tick, 0, 6), Vec3.ZERO, tick, tick == 0);
+        track.sample(new Vec3(2.52, 0, 6), Vec3.ZERO, 11, false);
+        check(track.velocity().x < 0 && !track.predictable(EYE, 14), "first reverse update cancels old lead");
+        for (int tick = 12; tick <= 15; tick++) track.sample(new Vec3(.28 * (20 - tick), 0, 6), Vec3.ZERO, tick, false);
+        check(track.predictable(EYE, 14) && track.confident(14, .3, .3), "reacquire after a single turn");
+        for (int tick = 16; tick <= 19; tick++) {
+            track.sample(new Vec3(1.4, 0, 6), Vec3.ZERO, tick, false);
+            check(track.predictable(EYE, 10) == (tick == 19), "pause versus confirmed stop");
+        }
+        check(track.velocity().horizontalDistanceSqr() == 0 && track.confident(18, 2, .3), "no stale lead after braking");
+        track.sample(new Vec3(1.68, 0, 6), Vec3.ZERO, 20, false);
+        check(!track.predictable(EYE, 12), "restart after standing needs a new fit");
+        track.sample(new Vec3(1.8, 0, 6), Vec3.ZERO, 26, false);
+        check(!track.predictable(EYE, 12), "sampling gap resets prediction");
     }
 
     private static void checkHookPass() {
