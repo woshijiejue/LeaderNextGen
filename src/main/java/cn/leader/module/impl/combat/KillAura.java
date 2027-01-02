@@ -12,6 +12,10 @@ import cn.leader.manager.rotation.SmoothMode;
 import cn.leader.manager.movement.MovementCorrection;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
+import cn.leader.module.impl.combat.killaura.AuraAim;
+import cn.leader.module.impl.combat.killaura.AuraTeams;
+import cn.leader.module.impl.combat.killaura.FullGuard;
+import cn.leader.module.impl.combat.shared.SprintRecovery;
 import cn.leader.module.impl.movement.Scaffold;
 import cn.leader.module.impl.movement.NoSlow;
 import cn.leader.module.impl.player.Blink;
@@ -64,6 +68,9 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+
+import static cn.leader.module.impl.combat.velocity.Velocity.ownsActions;
+import static cn.leader.module.impl.combat.velocity.Velocity.withinReducePause;
 
 public class KillAura extends Module {
     private static final long ATTACK_EPSILON = 15L;
@@ -188,10 +195,10 @@ public class KillAura extends Module {
         // Sample before LocalPlayer increments tickCount. Combat and input must
         // agree on the last paused tick, including a turn handed back by Velocity.
         boolean pause = knockbackPauseEnabled()
-                && AmunixVelocity.withinReducePause(knockbackPauseTicks.getValue().intValue());
+                && withinReducePause(knockbackPauseTicks.getValue().intValue());
         if (pause) beforeReduce();
         else keepSprintSuspended = false;
-        if (AmunixVelocity.ownsActions()) {
+        if (ownsActions()) {
             // RotationManager consumes requests every tick, including ticks spent buffering.
             updateAim(true);
             return;
@@ -242,7 +249,7 @@ public class KillAura extends Module {
     @EventTarget
     @EventPriority(1100)
     public void onCombatUpdate(UpdateEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (ownsActions()) return;
         if (event.isCancelled() || !this.combatPrepared) {
             guard.stop();
             return;
@@ -278,7 +285,7 @@ public class KillAura extends Module {
     }
 
     // Read-only probe: wantsBlock() consumes new swings and changes the prediction window.
-    boolean needsGuardTurn() {
+    public boolean needsGuardTurn() {
         if (!ownsFullAutoBlock() || mc.player == null || mc.level == null) return false;
         if (hasBlockWindow() || guard.moving()) return true;
         if (mc.gameMode == null || mc.gui.screen() != null || mc.player.isPassenger()
@@ -600,7 +607,7 @@ public class KillAura extends Module {
     @EventTarget
     @EventPriority(1000)
     public void onMoveInput(MoveInputEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (ownsActions()) return;
         // LocalPlayer increments tickCount between the combat update and keyboard input.
         boolean recovering = this.recoveringAtCombat || recoveringSprint();
         if (event.isSneaking() || event.getForward() <= 0F) this.keepSprintInput = false;
@@ -622,7 +629,7 @@ public class KillAura extends Module {
                 && this.sprintRecovery.active(mc.player.tickCount, this.knockbackPauseTicks.getValue().intValue());
     }
 
-    void beforeReduce() {
+    public void beforeReduce() {
         if (!isEnabled() || !knockbackPauseEnabled() || keepSprintSuspended) return;
         clearSprintControls();
         keepSprintSuspended = true;
@@ -648,7 +655,7 @@ public class KillAura extends Module {
     @EventTarget
     @EventPriority(Integer.MAX_VALUE)
     public void onKnockback(PacketEvent event) {
-        if (AmunixVelocity.ownsActions() || keepSprintSuspended) return;
+        if (ownsActions() || keepSprintSuspended) return;
         if (event.getType() != PacketEvent.Type.Received || event.isCancelled() || !knockbackPauseEnabled()) return;
         var packet = event.getPacket();
         LocalPlayer player = mc.player;
@@ -709,7 +716,7 @@ public class KillAura extends Module {
         }
     }
 
-    void yieldForVelocity() {
+    public void yieldForVelocity() {
         combatPrepared = resumeBlockSprint = false;
         stopPrediction();
         resetPrediction();
@@ -858,7 +865,7 @@ public class KillAura extends Module {
                 clip(eye, point, ClipContext.Block.COLLIDER, box).getType() == HitResult.Type.MISS);
     }
 
-    static Vec3 exposedPoint(Vec3 eye, AABB box, double reach, java.util.function.Predicate<Vec3> visible) {
+    public static Vec3 exposedPoint(Vec3 eye, AABB box, double reach, java.util.function.Predicate<Vec3> visible) {
         AABB inner = box.deflate(0.001D);
         Vec3 center = inner.getCenter();
         Vec3 best = null;

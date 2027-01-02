@@ -13,7 +13,9 @@ import cn.leader.event.impl.WorldEvent;
 import cn.leader.manager.RotationManager;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
+import cn.leader.module.impl.combat.Backtrack;
+import cn.leader.module.impl.movement.antivoid.AntiVoidPrediction;
 import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.NumberValue;
@@ -244,7 +246,8 @@ public final class AntiVoid extends Module {
         if (!OutboundBuffer.beginAntiVoid(target)) return;
         try {
             DashSession.yieldForAntiVoid(player);
-            AmunixVelocity.yieldForAntiVoid();
+            Backtrack.yieldInbound();
+            Velocity.yieldForAntiVoid();
             // A pending position correction can invalidate the anchor during handoff.
             if (connection != target || !canBegin()) return;
             peakY = Math.max(player.getY(), anchor.sent().position().y + anchor.fall());
@@ -411,7 +414,7 @@ public final class AntiVoid extends Module {
             try {
                 if (current()) target.flushChannel();
             } finally {
-                // A legitimate delayed hit replayed below can now open a fresh Amunix window.
+                // A legitimate delayed hit replayed below can now open a fresh Prediction window.
                 OutboundBuffer.endAntiVoid(target);
                 drain();
             }

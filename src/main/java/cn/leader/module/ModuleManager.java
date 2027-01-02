@@ -7,6 +7,7 @@ import cn.leader.module.impl.client.ClientSetting;
 import cn.leader.module.impl.client.NetEaseMusic;
 import cn.leader.module.impl.combat.AutoProjectiles;
 import cn.leader.module.impl.combat.AutoWeapon;
+import cn.leader.module.impl.combat.Backtrack;
 import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.combat.Velocity;
 import cn.leader.module.impl.misc.BlockDebug;
@@ -50,6 +51,7 @@ public class ModuleManager implements IMinecraft {
                  new BlockDebug(),
                  new NoJumpDelay(),
                  new Velocity(),
+                 new Backtrack(),
                   new ClickGUI(),
                   new HUD(),
                   new CustomFont(),

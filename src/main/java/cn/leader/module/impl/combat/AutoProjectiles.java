@@ -10,6 +10,9 @@ import cn.leader.manager.rotation.Priority;
 import cn.leader.manager.rotation.SmoothMode;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
+import cn.leader.module.impl.combat.autoprojectiles.ProjectileIntercept;
+import cn.leader.module.impl.combat.autoprojectiles.ProjectilePrediction;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.impl.movement.Scaffold;
 import cn.leader.module.impl.player.AntiBot;
 import cn.leader.module.value.impl.BoolValue;
@@ -126,7 +129,7 @@ public final class AutoProjectiles extends Module {
     @EventTarget
     @EventPriority(90)
     public void onUpdate(UpdateEvent event) {
-        if (AmunixVelocity.ownsActions()) {
+        if (Velocity.ownsActions()) {
             pending = null;
             stopTracking();
             return;
@@ -241,7 +244,7 @@ public final class AutoProjectiles extends Module {
     @EventTarget
     @EventPriority(1002)
     public void onMotion(MotionEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (event.isPre()) handleCast(event);
     }
 

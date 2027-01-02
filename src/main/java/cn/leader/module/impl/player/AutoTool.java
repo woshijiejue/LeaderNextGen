@@ -6,7 +6,7 @@ import cn.leader.event.impl.UpdateEvent;
 import cn.leader.event.impl.WorldEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.NumberValue;
 import net.minecraft.client.player.LocalPlayer;
@@ -36,7 +36,7 @@ public final class AutoTool extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (event.isCancelled() || mc.gameMode == null || !mc.gameMode.isDestroying()
                 || !(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) {
             restore();

@@ -5,7 +5,7 @@ import cn.leader.event.impl.CobwebEvent;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
 import cn.leader.util.player.MovementUtil;
@@ -21,7 +21,7 @@ public class FastWeb extends Module {
 
     @EventTarget
     public void onCobweb(CobwebEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (mc.player == null || mc.level == null) return;
 
         if (mode.is("Vanilla")) {

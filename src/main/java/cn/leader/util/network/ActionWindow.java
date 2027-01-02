@@ -7,7 +7,7 @@ import cn.leader.event.impl.PacketEvent;
 import cn.leader.event.impl.WorldEvent;
 import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.util.IMinecraft;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ServerboundAttackPacket;
@@ -33,7 +33,7 @@ public final class ActionWindow implements IMinecraft {
     }
 
     public static boolean isUsed() {
-        return used || AmunixVelocity.ownsActions() || DashSession.away();
+        return used || Velocity.ownsActions() || DashSession.away();
     }
 
     public static boolean attackedThisWindow() {
@@ -42,7 +42,7 @@ public final class ActionWindow implements IMinecraft {
 
     // Motion POST resets the interaction window, but all combat modules share one attack per player tick.
     public static boolean tryClaimAttack() {
-        if (AmunixVelocity.ownsActions() || DashSession.away()) return false;
+        if (Velocity.ownsActions() || DashSession.away()) return false;
         LocalPlayer player = mc.player;
         if (player == null || (attackPlayer == player && attackTick == player.tickCount)) return false;
         attackPlayer = player;
@@ -82,7 +82,7 @@ public final class ActionWindow implements IMinecraft {
         if (packet instanceof ServerboundAttackPacket || packet instanceof ServerboundInteractPacket) {
             attacked = true;
             // Keep the claim even if Velocity is switched off before the player update.
-            if (packet instanceof ServerboundAttackPacket && AmunixVelocity.ownsActions()) {
+            if (packet instanceof ServerboundAttackPacket && Velocity.ownsActions()) {
                 used = true;
                 attackPlayer = mc.player;
                 attackTick = mc.player.tickCount;

@@ -13,9 +13,11 @@ import cn.leader.manager.movement.MovementCorrection;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
 import cn.leader.module.impl.combat.AutoProjectiles;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.manager.rotation.Priority;
 import cn.leader.manager.rotation.SmoothMode;
+import cn.leader.module.impl.movement.scaffold.SnapPath;
+import cn.leader.module.impl.movement.scaffold.SnapRescuePath;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
@@ -205,7 +207,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             endClutch(false);
             return;
@@ -357,7 +359,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onClutchMove(MoveEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (this.clutchPlayer == null || this.clutchPlayer != mc.player) {
             if (snapActive() && this.snapEdgeGuard.getValue()) guardSnapEdge(event);
             return;
@@ -526,7 +528,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onEarlyPlace(EarlyPlaceEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null || this.blockPos == null) return;
         if (!instance.getRotationManager().isActiveFor(this)) return;
         if (!this.emergencyPlacement && tellyActive() && this.airTicks <= this.tellyTicks.getValue().intValue()) return;
@@ -1325,7 +1327,7 @@ public final class Scaffold extends Module {
 
     @EventTarget
     public void onMoveInput(MoveInputEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (mc.player == null) return;
         if (this.clutchPlayer == mc.player) {
             event.setForward(0F);

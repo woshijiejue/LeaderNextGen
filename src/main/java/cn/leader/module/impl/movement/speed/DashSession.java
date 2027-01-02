@@ -1,7 +1,7 @@
 package cn.leader.module.impl.movement.speed;
 
 import cn.leader.module.Module;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.impl.misc.Timer;
 import cn.leader.module.impl.movement.AntiVoid;
 import cn.leader.module.impl.movement.Flight;
@@ -83,7 +83,7 @@ public final class DashSession extends SetbackMover {
 
     private boolean blocked(LocalPlayer player) {
         return AntiVoid.controlsMovement(player)
-                || (!ownsActions(player) && AmunixVelocity.reservesMovement());
+                || (!ownsActions(player) && Velocity.reservesMovement());
     }
 
     // AntiVoid alone may interrupt a running cycle before it snapshots the player.

@@ -151,7 +151,8 @@ public final class ChestESP extends Module {
                             if (frustum != null && !frustum.isVisible(chest.shape)) continue;
                             float intensity = strength * chest.opacity(distance);
                             if (intensity <= 0.01F) continue;
-                            drawGlow(pose, out, chest.shape.move(-eye.x, -eye.y, -eye.z), chest.ender, intensity);
+                            drawGlow(pose, out, chest.shape.move(-eye.x, -eye.y, -eye.z),
+                                    chest.ender ? 0xFF689BFF : 0xFF29F4FF, intensity);
                         }
                     });
         }
@@ -172,11 +173,22 @@ public final class ChestESP extends Module {
                 });
     }
 
-    private static void drawGlow(PoseStack.Pose pose, VertexConsumer out, AABB box, boolean ender, float intensity) {
+    /** A translucent outer shell with the same silhouette falloff as the chest overlay. */
+    public static void submitBox(LevelRenderContext context, AABB worldBox, int tint, float opacity) {
+        var camera = context.levelState().cameraRenderState;
+        if (camera.cullFrustum != null && !camera.cullFrustum.isVisible(worldBox)) return;
+        AABB box = worldBox.move(camera.pos.scale(-1));
+        context.submitNodeCollector().submitCustomGeometry(context.poseStack(), GLOW_THROUGH,
+                (pose, out) -> drawGlow(pose, out, box, tint, opacity));
+        context.submitNodeCollector().submitCustomGeometry(context.poseStack(), FILLED_THROUGH,
+                (pose, out) -> drawFaces(pose, out, box, SkiaRender.alpha(tint, .8F * opacity),
+                        SkiaRender.alpha(tint, opacity), SkiaRender.alpha(tint, .9F * opacity)));
+    }
+
+    private static void drawGlow(PoseStack.Pose pose, VertexConsumer out, AABB box, int tint, float intensity) {
         float x0 = (float) box.minX, x1 = (float) box.maxX;
         float y0 = (float) box.minY, y1 = (float) box.maxY;
         float z0 = (float) box.minZ, z1 = (float) box.maxZ;
-        int tint = ender ? 0xFF689BFF : 0xFF29F4FF;
         // Each silhouette edge has exactly one face looking at the camera. Avoid back edges and seams.
         for (int i = 0; i < 4; i++) {
             boolean high = (i & 1) != 0, far = (i & 2) != 0;
@@ -205,26 +217,32 @@ public final class ChestESP extends Module {
 
     // The box is camera-relative. Emit only the facing planes so back faces never double the tint.
     private static void drawFaces(PoseStack.Pose pose, VertexConsumer out, AABB box, boolean ender, float fade) {
+        drawFaces(pose, out, box, SkiaRender.alpha(ender ? 0xAA3863BA : 0xAB007F91, fade),
+                SkiaRender.alpha(ender ? 0xAA579CF1 : 0xA50BAAB8, fade),
+                SkiaRender.alpha(ender ? 0xAA4779CE : 0xAB0097A5, fade));
+    }
+
+    private static void drawFaces(PoseStack.Pose pose, VertexConsumer out, AABB box, int side, int top, int front) {
         float x0 = (float) box.minX, x1 = (float) box.maxX;
         float y0 = (float) box.minY, y1 = (float) box.maxY;
         float z0 = (float) box.minZ, z1 = (float) box.maxZ;
         float x = x0 > 0 ? x0 : x1, y = y0 > 0 ? y0 : y1, z = z0 > 0 ? z0 : z1;
         if (x0 > 0 || x1 < 0) {
-            int color = SkiaRender.alpha(ender ? 0xAA3863BA : 0xAB007F91, fade);
+            int color = side;
             out.addVertex(pose, x, y0, z0).setColor(color);
             out.addVertex(pose, x, y1, z0).setColor(color);
             out.addVertex(pose, x, y1, z1).setColor(color);
             out.addVertex(pose, x, y0, z1).setColor(color);
         }
         if (z0 > 0 || z1 < 0) {
-            int color = SkiaRender.alpha(ender ? 0xAA4779CE : 0xAB0097A5, fade);
+            int color = front;
             out.addVertex(pose, x0, y0, z).setColor(color);
             out.addVertex(pose, x1, y0, z).setColor(color);
             out.addVertex(pose, x1, y1, z).setColor(color);
             out.addVertex(pose, x0, y1, z).setColor(color);
         }
         if (y0 > 0 || y1 < 0) {
-            int color = SkiaRender.alpha(ender ? 0xAA579CF1 : 0xA50BAAB8, fade);
+            int color = top;
             out.addVertex(pose, x0, y, z0).setColor(color);
             out.addVertex(pose, x0, y, z1).setColor(color);
             out.addVertex(pose, x1, y, z1).setColor(color);

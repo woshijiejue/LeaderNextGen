@@ -1,7 +1,7 @@
 package cn.injection;
 
 import cn.leader.event.impl.MoveInputEvent;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.util.IMinecraft;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.client.player.KeyboardInput;
@@ -23,8 +23,8 @@ public abstract class MixinKeyboardInput extends ClientInput implements IMinecra
         MoveInputEvent event = new MoveInputEvent(move.y, move.x, keys.jump(), keys.shift(), keys.sprint());
         instance.getEventManager().call(event);
         // Keep the lateral key selected by MoveFix, then rebuild vanilla's normalized digital input.
-        boolean amunix = AmunixVelocity.windowActive();
-        if (amunix) event.setForward(1F);
+        boolean prediction = Velocity.windowActive();
+        if (prediction) event.setForward(1F);
 
         this.keyPresses = new Input(
                 event.getForward() > 0.0F,
@@ -35,7 +35,7 @@ public abstract class MixinKeyboardInput extends ClientInput implements IMinecra
                 event.isSneaking(),
                 event.isSprint()
         );
-        this.moveVector = amunix
+        this.moveVector = prediction
                 ? new Vec2(keyPresses.left() ? 1F : keyPresses.right() ? -1F : 0F, 1F).normalized()
                 : new Vec2(event.getStrafe(), event.getForward());
     }

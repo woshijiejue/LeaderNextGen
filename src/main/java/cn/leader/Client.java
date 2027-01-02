@@ -6,6 +6,7 @@ import cn.leader.event.base.EventManager;
 import cn.leader.manager.RotationManager;
 import cn.leader.manager.TargetManager;
 import cn.leader.module.ModuleManager;
+import cn.leader.module.impl.combat.Backtrack;
 import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.module.impl.visual.PotionHUD;
 import cn.leader.module.impl.visual.WaterFilm;
@@ -63,7 +64,9 @@ public class Client implements IMinecraft {
         LevelRenderEvents.COLLECT_SUBMITS.register(RaindropLyrics::submit);
         WaterFilm water = moduleManager.getModule(WaterFilm.class);
         PotionHUD potions = moduleManager.getModule(PotionHUD.class);
+        Backtrack backtrack = moduleManager.getModule(Backtrack.class);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (backtrack.isEnabled()) backtrack.endTick();
             potions.tickTimers();
             water.tick();
             RaindropLeaves.tick();

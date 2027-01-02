@@ -6,7 +6,7 @@ import cn.leader.module.impl.movement.speed.DashSession;
 import cn.leader.event.impl.*;
 import cn.leader.manager.RotationManager;
 import cn.leader.module.impl.combat.KillAura;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.movement.NoSlow;
 import net.minecraft.world.entity.player.Input;
@@ -142,7 +142,7 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
     @ModifyExpressionValue(method = "modifyInput", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/client/player/LocalPlayer;isUsingItem()Z"))
     private boolean leader$useItemForMovement(boolean usingItem) {
-        if (AmunixVelocity.ownsActions()) return usingItem;
+        if (Velocity.ownsActions()) return usingItem;
         if (usingItem) return true;
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
         return aura != null && aura.appliesSwordSlowdown();
@@ -165,7 +165,7 @@ public abstract class MixinClientPlayerEntity extends AbstractClientPlayer imple
 
     @Inject(method = "isSlowDueToUsingItem", at = @At("RETURN"), cancellable = true)
     private void allowItemSprint(CallbackInfoReturnable<Boolean> cir) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         KillAura aura = instance.getModuleManager().getModule(KillAura.class);
         if (aura != null && aura.isEnabled()) {
             if (aura.allowsItemSprint()) {

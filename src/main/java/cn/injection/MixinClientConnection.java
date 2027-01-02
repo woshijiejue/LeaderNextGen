@@ -1,7 +1,8 @@
 package cn.injection;
 
 import cn.leader.event.impl.PacketEvent;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
+import cn.leader.module.impl.combat.Backtrack;
 import cn.leader.module.impl.movement.AntiVoid;
 import cn.leader.util.IMinecraft;
 import cn.leader.util.network.IncomingPacketGate;
@@ -67,7 +68,7 @@ public abstract class MixinClientConnection implements IMinecraft {
             at = @At("RETURN"), require = 1)
     private void leader$submitted(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
         if (mc.isSameThread() && mc.player != null && mc.player.connection.getConnection() == (Object) this) {
-            AmunixVelocity.submitted(packet);
+            Velocity.submitted(packet);
         }
     }
 
@@ -75,7 +76,7 @@ public abstract class MixinClientConnection implements IMinecraft {
             at = @At("RETURN"), require = 1)
     private void leader$written(Packet<?> packet, ChannelFutureListener listener, boolean flush, CallbackInfo ci) {
         if (packet instanceof ServerboundMovePlayerPacket move) {
-            AmunixVelocity.movementWritten((Connection) (Object) this, move.isOnGround());
+            Velocity.movementWritten((Connection) (Object) this, move.isOnGround());
         }
     }
 
@@ -86,9 +87,8 @@ public abstract class MixinClientConnection implements IMinecraft {
     @Inject(method = "genericsFtw", at = @At("HEAD"), cancellable = true, require = 1)
     private static <T extends PacketListener> void receive(Packet<T> packet, PacketListener listener, CallbackInfo ci) {
         if (!(listener instanceof ClientGamePacketListener)) return;
-        if (!IncomingPacketGate.hasInterceptors()) return;
-
-        if (IncomingPacketGate.intercept(packet)) {
+        if ((IncomingPacketGate.hasInterceptors() && IncomingPacketGate.intercept(packet))
+                || Backtrack.scheduleDirect(packet, listener)) {
             ci.cancel();
         }
     }

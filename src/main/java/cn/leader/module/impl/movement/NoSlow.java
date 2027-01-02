@@ -9,7 +9,7 @@ import cn.leader.module.Category;
 import cn.leader.module.Module;
 import cn.leader.module.impl.misc.BlockDebug;
 import cn.leader.module.impl.combat.KillAura;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;
@@ -127,7 +127,7 @@ public class NoSlow extends Module {
     }
     @EventTarget
     public void onUpdate(UpdateEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         setSuffix(swordMode.getValue());
         if (mobileMode()) {
             stopPredictionCycle();
@@ -258,7 +258,7 @@ public class NoSlow extends Module {
     }
     @EventTarget
     public void onSlow(SlowEvent event) {
-        if (AmunixVelocity.ownsActions()) return;
+        if (Velocity.ownsActions()) return;
         if (mc.player == null || !mc.player.getMainHandItem().is(ItemTags.SWORDS)) return;
         KillAura aura = getModule(KillAura.class);
         if (aura != null && aura.ownsFullAutoBlock()) return;

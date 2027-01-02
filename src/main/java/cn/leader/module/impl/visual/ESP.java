@@ -4,6 +4,7 @@ import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.RenderSkiaEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
+import cn.leader.module.impl.visual.esp.EspProjection;
 import cn.leader.module.value.impl.BoolValue;
 import cn.leader.module.value.impl.ModeValue;
 import cn.leader.module.value.impl.NumberValue;

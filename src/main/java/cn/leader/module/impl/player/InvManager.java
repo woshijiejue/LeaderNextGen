@@ -5,7 +5,7 @@ import cn.leader.event.base.annotation.EventTarget;
 import cn.leader.event.impl.UpdateEvent;
 import cn.leader.module.Category;
 import cn.leader.module.Module;
-import cn.leader.module.impl.combat.AmunixVelocity;
+import cn.leader.module.impl.combat.velocity.Velocity;
 import cn.leader.module.impl.combat.KillAura;
 import cn.leader.module.impl.movement.Scaffold;
 import cn.leader.module.value.impl.BoolValue;
@@ -23,7 +23,6 @@ import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.*;
-import net.minecraft.world.item.enchantment.Enchantments;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1005,7 +1004,7 @@ public final class InvManager extends Module {
     }
 
     private boolean shouldPauseForModules() {
-        if (AmunixVelocity.ownsActions()) return true;
+        if (Velocity.ownsActions()) return true;
         if (mc.gui.screen() == null && ItemUtils.bowSelected(mc.player)) return true;
         boolean silent = this.mode.is("Silent");
         return ((silent || this.pauseOnKillAura.getValue()) && killAuraBusy(silent))
